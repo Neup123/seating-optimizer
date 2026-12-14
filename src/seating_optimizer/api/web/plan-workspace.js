@@ -51,7 +51,7 @@ function memberNames(assignment, partyMembers) {
 }
 
 export function renderPlanWorkspace(state, {
-  partyName, partyMembers, refresh, proposeReassignment, applyReassignment, removeInstruction, unseatParty,
+  partyName, partyMembers, floorName = id => id || "Unspecified floor", refresh, proposeReassignment, applyReassignment, removeInstruction, unseatParty,
   explainRuleRefs = value => value
 }) {
   const plan = state.plan;
@@ -92,7 +92,7 @@ export function renderPlanWorkspace(state, {
   const matches = a => {
     if (state.workspaceFloor && floorOf(plan, a) !== state.workspaceFloor) return false;
     if (!query) return true;
-    return [partyName(a), a.table_id, floorOf(plan, a),
+    return [partyName(a), a.table_id, floorOf(plan, a), floorName(floorOf(plan, a)),
       ...(a.guest_names || []), ...(a.reasons || []).map(r => r.description)]
       .some(value => String(value || "").toLocaleLowerCase().includes(query));
   };
@@ -183,7 +183,7 @@ export function renderPlanWorkspace(state, {
         }, "reassign-place-type"));
         const locations = state.reassignPlaceType === "table"
           ? (plan.tables || []).map(t => [t.table_id, "Table " + t.table_id])
-          : [...new Set((plan.tables || []).map(t => t.zone_id))].map(zone => [zone, zone]);
+          : [...new Set((plan.tables || []).map(t => t.zone_id))].map(zone => [zone, floorName(zone)]);
         editor.append(choice(isMove ? "Destination" : "Excluded place", locations,
           state.reassignPlaceId || "", value => {
             state.reassignPlaceId = value; state.reassignResponse = null; refresh();
@@ -294,7 +294,7 @@ export function renderPlanWorkspace(state, {
     });
     search.append(input);
     toolbar.append(search,
-      choice("Floor", [["", "All floors"], ...floors.map(f => [f, f || "Unspecified"])],
+      choice("Floor", [["", "All floors"], ...floors.map(f => [f, floorName(f)])],
         state.workspaceFloor || "", value => { state.workspaceFloor = value; refresh(); }, "plan-filter-floor"),
       choice("Sort", [["table", "Table"], ["name", "Party name"], ["size", "Party size"]],
         state.workspaceSort || "table", value => { state.workspaceSort = value; refresh(); }, "plan-sort"));
@@ -408,7 +408,7 @@ export function renderPlanWorkspace(state, {
     check.addEventListener("change",()=>selectItem("party",a.group_id));
     party.append(check,el("span","",nameFor(a)));
     line.append(party, el("span", "muted", "Table " + a.table_id +
-      " · " + (floorOf(plan, a) || "Unspecified floor")));
+      " · " + floorName(floorOf(plan, a))));
     line.append(clicker("Not here", () => chooseIntent(a, "not_here"),
       "quiet small"));
     line.append(clicker("Move to", () => chooseIntent(a, "move_to"),
@@ -441,7 +441,7 @@ export function renderPlanWorkspace(state, {
     const holder = el("section", variant === "cards" ? "working-table-card" : "working-table-section");
     holder.dataset.tableId = t.table_id;
     holder.append(el("h3", "", "Table " + t.table_id),
-      el("p", "muted", (t.zone_id || "Unspecified floor") + " · " +
+      el("p", "muted", floorName(t.zone_id) + " · " +
         t.occupied + "/" + t.capacity + " chairs · " + t.empty_seats + " empty"));
     const items = sorted(assignments.filter(a => a.table_id === t.table_id && matches(a)));
     if (!items.length) holder.append(el("p", "muted", "No matching parties at this table."));
@@ -451,7 +451,7 @@ export function renderPlanWorkspace(state, {
 
   if (state.view === "floor") {
     const active = state.focusedFloor || floors[0] || "";
-    const switcher = choice("Floor", floors.map(f => [f, f || "Unspecified floor"]),
+    const switcher = choice("Floor", floors.map(f => [f, floorName(f)]),
       active, value => { state.focusedFloor = value; state.focusedTableId = ""; refresh(); }, "plan-floor-select");
     area.append(switcher);
     const layout = (plan.layout?.floors || []).find(f => f.zone_id === active);
@@ -528,7 +528,7 @@ export function renderPlanWorkspace(state, {
     if (state.view === "people-floor") {
       for (const floor of floors) {
         const section = el("section", "working-table-section");
-        section.append(el("h3", "", floor || "Unspecified floor"));
+        section.append(el("h3", "", floorName(floor)));
         const matching = items.filter(a => floorOf(plan, a) === floor);
         for (const a of matching) section.append(assignmentRow(a, true));
         if (!matching.length) section.append(el("p", "muted", "No matching people."));
