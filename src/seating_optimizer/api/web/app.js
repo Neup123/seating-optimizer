@@ -2,7 +2,7 @@
 import { renderPlanWorkspace } from "./plan-workspace.js";
 import { renderGenericRules, tablePropertyVocabulary, displayRuleName, describeRuleEffect } from "./v2-rules.js";
 const SVG_NS = "http://www.w3.org/2000/svg";
-const SCREENS = [["import", "Guest import"], ["rules", "Rules"], ["map", "Venue map"], ["plan", "Seating plan"]];
+const SCREENS = [["import", "Guest import", "Guests"], ["rules", "Rules", "Rules"], ["map", "Venue map", "Venue"], ["plan", "Seating plan", "Plan"]];
 const LIST_VIEWS = new Set(["people", "people-floor", "groups", "groups-table", "not-seated"]);
 const SESSION_KEY = "seating-optimizer:session:v2";
 const LEGACY_SESSION_KEY = "seating-optimizer:session:v1";
@@ -571,9 +571,11 @@ export function createApp(root, api = createGateway()) {
     sidebar.append(brand);
     const nav = element("nav", "nav");
     nav.setAttribute("aria-label", "Workflow screens");
-    SCREENS.forEach(([screen, name], index) => {
+    SCREENS.forEach(([screen, name, shortName], index) => {
       const b = action("", () => { state.screen = screen; render(); }, "");
-      b.append(element("span", "step", "0" + (index + 1)), element("span", "", name));
+      b.append(element("span", "step", "0" + (index + 1)), element("span", "nav-label", name),
+        element("span", "nav-label-short", shortName));
+      b.setAttribute("aria-label", name);
       b.id = "nav-" + screen;
       if (state.screen === screen) b.setAttribute("aria-current", "page");
       nav.append(b);
