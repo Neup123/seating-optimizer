@@ -135,12 +135,16 @@ test.describe("@quick UX regression", () => {
     await page.setViewportSize({width: 320, height: 844});
     await page.goto("/");
     const nav = page.locator(".nav");
-    const navBox = await nav.boundingBox();
+    await expect(nav).toBeVisible();
     const tabs = nav.getByRole("button");
     await expect(tabs).toHaveCount(4);
+    const navBox = await nav.boundingBox();
+    expect(navBox).not.toBeNull();
     for (const name of ["Guest import", "Rules", "Venue map", "Seating plan"]) {
       const tab = nav.getByRole("button", {name, exact:true});
+      await expect(tab).toBeVisible();
       const box = await tab.boundingBox();
+      expect(box).not.toBeNull();
       expect(box.x, name + " left edge").toBeGreaterThanOrEqual(navBox.x - 1);
       expect(box.x + box.width, name + " right edge").toBeLessThanOrEqual(navBox.x + navBox.width + 1);
       expect(box.height, name + " touch target").toBeGreaterThanOrEqual(40);
