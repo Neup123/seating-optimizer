@@ -1,9 +1,9 @@
 name: Seating core API and browser tests
 on:
   push:
-    branches: [main]
+    branches: [main, 'integration/**', 'test/ux-regression-gate']
   pull_request:
-    branches: [main]
+    branches: [main, 'integration/**', 'test/ux-regression-gate']
 permissions:
   contents: read
 jobs:
@@ -39,12 +39,12 @@ jobs:
         run: python -m pip install -e ".[api,test]"
       - name: Install browser test dependencies
         run: npm ci --no-audit --no-fund
-      - name: Run DOM tests for all four UI screens
-        run: npm run test:ui
       - name: Install Chromium for true end-to-end tests
         run: npx playwright install --with-deps chromium
-      - name: Run 120-guest browser golden test against live FastAPI
-        run: npm run test:browser
+      - name: Fast UX regression gate (DOM and small real browser journeys)
+        run: time npm run test:quick
+      - name: Remaining browser acceptance scenarios against live FastAPI
+        run: npm run test:browser -- --grep-invert @quick
       - name: Preserve Phase 3 browser screenshots and traces
         if: always()
         uses: actions/upload-artifact@v4
