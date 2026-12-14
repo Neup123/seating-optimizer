@@ -125,6 +125,39 @@ test.describe("@quick UX regression", () => {
     await expect(page.locator("#table-T2-capacity")).toHaveValue("3");
     await navigate(page, "rules");
     await expect(page.locator(".rule-accordion")).toHaveCount(1);
+    // A replacement draft must not destroy an accepted list or its seating.
+    await navigate(page, "import");
+    await page.locator("#guest-file").setInputFiles({
+      name:"replacement-bad.csv", mimeType:"text/csv",
+      buffer:Buffer.from("Guest Name,Party Size,Language\nReplacement,invalid,Greek\n")
+    });
+    await expect(page.locator("#map-party-size")).toHaveValue("size");
+    await expect(page.locator(".pill").first()).toHaveText("4 guests");
+    await expect(page.locator("#import-draft-notice")).toContainText("current guest list");
+    await page.locator("#import-guests").click();
+    await expect(page.locator("#notice")).toContainText("Import blocked");
+    await expect(page.locator(".pill").first()).toHaveText("4 guests");
+    await page.reload();
+    await navigate(page, "import");
+    await expect(page.locator("#import-guests")).toBeDisabled();
+    await expect(page.locator("#map-party-size")).toBeDisabled();
+    await expect(page.locator(".draft-status").first()).toContainText("Re-select");
+    await navigate(page, "plan");
+    await expect(page.locator("#download-json")).toBeVisible();
+    await expect(page.locator("#import-draft-notice")).toBeVisible();
+    await navigate(page, "import");
+    await page.locator("#guest-file").setInputFiles({
+      name:"replacement-good.csv", mimeType:"text/csv",
+      buffer:Buffer.from("Guest Name,Party Size,Language\nReplacement,2,Greek\n")
+    });
+    await expect(page.locator("#import-guests")).toBeEnabled();
+    await page.locator("#import-guests").click();
+    await expect(page.locator("#notice")).toContainText("Imported 2 guests");
+    await expect(page.locator("#import-guests")).toBeDisabled();
+    await expect(page.locator("#import-draft-notice")).toHaveCount(0);
+    await navigate(page, "plan");
+    await expect(page.locator("#stale-plan-preview")).toBeVisible();
+    await expect(page.locator("#download-json")).toHaveCount(0);
     expect(errors).toEqual([]);
   });
 
