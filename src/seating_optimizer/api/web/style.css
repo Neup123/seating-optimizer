@@ -223,7 +223,7 @@ pre{padding:17px;white-space:pre-wrap;overflow-wrap:anywhere;background:#162e3b;
 .icon-button.danger-icon:hover{background:#fff1ed}
 .draft-status{display:inline-flex;align-items:center;font-size:12px;color:#647680;margin:3px 0 12px}
 .criterion-ready{font-size:12px;color:#176b72;font-weight:700}
-.compact-card{width:fit-content;max-width:100%;padding:17px;margin-bottom:16px;min-width:min(100%,380px)}
+.compact-card{width:min(100%,660px);max-width:100%;padding:17px;margin-bottom:16px;min-width:min(100%,380px)}
 .compact-frame,.criteria-editor,.multi-picker,.value-set{border:1px solid #d6e1e5;border-radius:11px;background:#fbfdfe;padding:12px 13px;min-width:0;max-width:100%}
 .compact-frame legend,.criteria-editor legend,.multi-picker legend,.value-set legend{color:#506b77;font-size:12px;font-weight:750;padding:0 7px}
 .rules-v2{max-width:1020px;margin:0}
@@ -237,6 +237,7 @@ pre{padding:17px;white-space:pre-wrap;overflow-wrap:anywhere;background:#162e3b;
 .compact-field:has(#criterion-value){flex:1}
 .compact-field:has(#new-rule-mechanism){flex:1 1 340px;min-width:min(100%,340px);width:auto}
 .compact-field:has(#new-rule-engine){flex:0 1 190px;min-width:175px;width:auto}
+.new-rule-form>.control-row{width:100%}
 .new-rule-form .compact-field select{width:100%;max-width:100%;min-width:0}
 .criteria-editor{display:inline-block;max-width:100%;width:fit-content}
 .criteria-editor .control-row{align-items:end}
@@ -473,6 +474,8 @@ pre{padding:17px;white-space:pre-wrap;overflow-wrap:anywhere;background:#162e3b;
  .new-rule-form .compact-field:has(#new-rule-engine),.new-rule-form .compact-field:has(#new-rule-mechanism){flex:0 1 auto;width:100%;min-width:0}
  .rule-accordion-body>.control-row>.compact-field:nth-child(-n+2){flex:1 1 100%;width:100%}
  .rule-accordion-body>.control-row>.compact-field:nth-child(n+3){flex:0 1 100px;width:auto}
+ .rule-accordion-body>.control-row>.compact-field:nth-child(3){flex-basis:82px}
+ .rule-accordion-body>.control-row>.compact-field:nth-child(5){flex-basis:132px}
  .table-scroll th{overflow-wrap:normal;word-break:normal}
  .capacity-summary th,.capacity-summary td{padding:8px 6px}
 }
