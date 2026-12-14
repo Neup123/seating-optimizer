@@ -1,9 +1,12 @@
 name: Seating core API and browser tests
 on:
   push:
-    branches: [main, 'integration/**', 'test/ux-regression-gate']
+    branches: [main, 'integration/**']
   pull_request:
-    branches: [main, 'integration/**', 'test/ux-regression-gate']
+    branches: [main, 'integration/**']
+concurrency:
+  group: seating-ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -55,6 +58,8 @@ jobs:
             test-results/**/*.zip
             quick-test-results/**/*.png
             quick-test-results/**/*.zip
+            test-results/**/error-context.md
+            quick-test-results/**/error-context.md
           if-no-files-found: ignore
           retention-days: 14
 
