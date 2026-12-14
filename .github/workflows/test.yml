@@ -42,7 +42,7 @@ jobs:
       - name: Install Chromium for true end-to-end tests
         run: npx playwright install --with-deps chromium
       - name: Fast UX regression gate (DOM and small real browser journeys)
-        run: time npm run test:quick
+        run: time npm run test:quick -- --output=quick-test-results
       - name: Remaining browser acceptance scenarios against live FastAPI
         run: npm run test:browser -- --grep-invert @quick
       - name: Preserve Phase 3 browser screenshots and traces
@@ -53,6 +53,8 @@ jobs:
           path: |
             test-results/**/*.png
             test-results/**/*.zip
+            quick-test-results/**/*.png
+            quick-test-results/**/*.zip
           if-no-files-found: ignore
           retention-days: 14
 
