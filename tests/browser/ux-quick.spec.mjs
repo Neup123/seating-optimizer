@@ -125,6 +125,24 @@ test.describe("@quick UX regression", () => {
     await expect(page.locator("#table-T2-capacity")).toHaveValue("3");
     await navigate(page, "rules");
     await expect(page.locator(".rule-accordion")).toHaveCount(1);
+    // Real solver response must not revive a plan after inputs change in flight.
+    await navigate(page, "plan");
+    let release, onHeld;
+    const held = new Promise(resolve => { onHeld = resolve; });
+    const resume = new Promise(resolve => { release = resolve; });
+    await page.route("**/v2/solve", async route => { onHeld(); await resume; await route.continue(); });
+    await page.locator("#solve-plan").click();
+    await held;
+    await navigate(page, "rules");
+    await page.locator("#rule-weight-0").selectOption("25");
+    await navigate(page, "plan");
+    await expect(page.locator("#stale-plan-preview")).toBeVisible();
+    release();
+    await expect(page.locator("#notice")).toContainText("Planning inputs changed while optimizing");
+    await expect(page.locator("#download-json")).toHaveCount(0);
+    await page.unroute("**/v2/solve");
+    await page.locator("#solve-plan").click();
+    await expect(page.locator("#download-json")).toBeVisible();
     // A replacement draft must not destroy an accepted list or its seating.
     await navigate(page, "import");
     await page.locator("#guest-file").setInputFiles({
@@ -146,6 +164,10 @@ test.describe("@quick UX regression", () => {
     await expect(page.locator("#download-json")).toBeVisible();
     await expect(page.locator("#import-draft-notice")).toBeVisible();
     await navigate(page, "import");
+    await page.locator("#discard-import-draft").click();
+    await expect(page.locator("#import-draft-notice")).toHaveCount(0);
+    await expect(page.locator(".pill").first()).toHaveText("4 guests");
+    await expect(page.locator(".mapping-table")).toHaveCount(0);
     await page.locator("#guest-file").setInputFiles({
       name:"replacement-good.csv", mimeType:"text/csv",
       buffer:Buffer.from("Guest Name,Party Size,Language\nReplacement,2,Greek\n")
@@ -244,6 +266,7 @@ test.describe("@quick UX regression", () => {
     await page.screenshot({path: info.outputPath("quick-mobile-rule.png")});
     // Native keyboard focus must stay inside the screen and reach its controls.
     await page.locator("#new-rule-engine").focus();
+    await page.locator("#new-rule-engine").selectOption("intra");
     await expect(page.locator("#new-rule-engine")).toBeFocused();
     await page.keyboard.press("Tab");
     await expect(page.locator("#new-rule-mechanism")).toBeFocused();
