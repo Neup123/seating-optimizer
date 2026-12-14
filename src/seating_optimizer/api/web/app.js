@@ -607,16 +607,17 @@ export function createApp(root, api = createGateway()) {
     };
     text.append(element("h1", "", title), element("p", "", subtitles[state.screen]));
     const stats = element("div", "stats");
-    stats.append(element("span", "pill", state.guests.length + " guests"),
-      element("span", "pill", state.tables.length + " tables"),
-      element("span", "pill", state.rules.length + " rules"));
+    for (const [count, noun] of [[state.guests.length, "guest"], [state.tables.length, "table"], [state.rules.length, "rule"]])
+      stats.append(element("span", "pill", count + " " + noun + (count === 1 ? "" : "s")));
     header.append(text, stats);
     main.append(header);
-    const newButton = action("＋", requestNewSession, "quiet small icon-button", "new-session");
+    const newButton = action("New session", requestNewSession, "quiet small", "new-session");
     newButton.title = "Start a new empty session";
     newButton.setAttribute("aria-label", newButton.title);
-    main.append(row(newButton, element("span", "save-state", state.storageWarning
-      ? "Changes could not be saved" : "✓ Saved locally")));
+    const sessionBar = row(newButton, element("span", "save-state", state.storageWarning
+      ? "Changes could not be saved" : "✓ Saved locally"));
+    sessionBar.classList.add("session-controls");
+    main.append(sessionBar);
     if (state.pendingNewSession) {
       const confirmation = element("section", "card reset-confirmation");
       confirmation.id = "new-session-confirmation";
@@ -1861,7 +1862,7 @@ export function createApp(root, api = createGateway()) {
       message: c.description + " (lost " + c.lost_points + (c.lost_points === 1 ? " point)" : " points)")
     }))));
     const tableWrap = element("div", "table-scroll");
-    const table = document.createElement("table");
+    const table = element("table", "capacity-summary");
     const head = element("tr");
     ["Table", "Floor", "Occupied", "Capacity", "Empty chairs"].forEach(x => head.append(element("th", "", x)));
     table.append(append(element("thead"),head));
