@@ -505,6 +505,7 @@ export function createApp(root, api = createGateway()) {
     clearObjectUrl(); ++viewRequest;
   }
   function currentFloor() { return state.layout.floors.find(f => f.zone_id === state.focusedFloor); }
+  function floorName(id) { return state.zones.find(z => z.id === id)?.name || id || "Unspecified floor"; }
   function configuredTables() { return state.tables.filter(t => Number.isInteger(Number(t.capacity)) && Number(t.capacity) > 0); }
   function projectProblem() {
     assertValidPatternCounts();
@@ -1076,9 +1077,8 @@ export function createApp(root, api = createGateway()) {
     }
     if (!currentFloor()) state.focusedFloor = state.layout.floors[0].zone_id;
     const layout = currentFloor();
-    const panel = card("Tables on " + (state.zones.find(z => z.id === layout.zone_id)?.name || layout.zone_id));
-    panel.append(selectField("Floor", state.layout.floors.map(f => [f.zone_id,
-      state.zones.find(z => z.id === f.zone_id)?.name || f.zone_id]),
+    const panel = card("Tables on " + floorName(layout.zone_id));
+    panel.append(selectField("Floor", state.layout.floors.map(f => [f.zone_id, floorName(f.zone_id)]),
       state.focusedFloor, value => { state.focusedFloor = value; render(); }, { id: "floor-select" }));
 
     const mobileTabs = element("div", "venue-mobile-tabs segmented");
@@ -1715,7 +1715,7 @@ export function createApp(root, api = createGateway()) {
       }
       area.append(panel);
       area.append(renderPlanWorkspace(state, {
-        partyName, partyMembers, refresh: render,
+        partyName, partyMembers, floorName, refresh: render,
         proposeReassignment, applyReassignment, removeInstruction, unseatParty
       }));
       const overflowPreview = renderNotSeatedInAlarm();
@@ -1840,7 +1840,7 @@ export function createApp(root, api = createGateway()) {
       }
     } else {
       views.append(renderPlanWorkspace(state, {
-        partyName, partyMembers, refresh: render,
+        partyName, partyMembers, floorName, refresh: render,
         proposeReassignment, applyReassignment, removeInstruction, unseatParty, explainRuleRefs
       }));
     }
@@ -1869,7 +1869,7 @@ export function createApp(root, api = createGateway()) {
     const body = element("tbody");
     (plan.tables || []).forEach(t => {
       const r = element("tr");
-      [t.table_id, t.zone_id, t.occupied, t.capacity, t.empty_seats].forEach(x => r.append(element("td", "", x)));
+      [t.table_id, floorName(t.zone_id), t.occupied, t.capacity, t.empty_seats].forEach(x => r.append(element("td", "", x)));
       body.append(r);
     });
     table.append(body); tableWrap.append(table); compromises.append(tableWrap); area.append(compromises);
