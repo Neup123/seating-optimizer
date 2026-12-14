@@ -24,6 +24,20 @@ The accepted guest list and its mapping are distinct from the pending replacemen
 | Pending preview | Import returns errors or request fails | Keep accepted guest list, accepted mapping and seating plan. Show the actionable error; do not silently import a partial list. |
 | Pending preview | Import succeeds | Replace accepted guests and mapping together; discard source bytes; invalidate the previous seating plan. |
 | Pending preview, source unavailable after reload | Reopen screen | Keep preview metadata read-only and show the requirement to choose the spreadsheet again. |
+| Pending preview | Discard draft | Clear draft file/preview/diagnostics and restore the accepted column mapping, keeping guests and seating intact. |
 | Any situation | Explicit confirmed new session or privacy erase | Reset the session according to existing reset/privacy contract. |
 
 A pending replacement is visibly identified on every screen while an accepted guest list remains active. Existing sessions without the accepted mapping field fall back to their last saved mapping until the first new preview. The accepted mapping is used for print-column labels, never an unapplied draft. No solver changes or API schema changes.
+
+## Async and keyboard regression contracts
+
+A solve captures an input revision. Every input invalidation increments that revision. Only a response for the still-current revision can become the active plan; an obsolete success or failure is discarded, with the old plan kept read-only and an instruction to optimize again. Reset/erase cannot run during an in-flight API action, and reset invalidates outstanding view requests. Stable, enabled, ID-bearing controls keep keyboard focus across a render; explicit modal/row focus behavior can override this default.
+
+## Verified appearance blocks
+
+- Stable workspace heading and form alignment: 8d4a579, run 49289410496.
+- All four mobile navigation destinations at 320px and retained quick screenshots: d4bd8c3, run 49290374448.
+- Explicit import actions, responsive mapping and secondary privacy placement: 791fe55, run 49290786530.
+- Readable rule mechanisms, grouped mobile settings, singular counts and configured floor names in seating review: 719028f, run 49291540281.
+
+The production venue redesign (#127, #121/#123) remains separate and requires the documented owner prototype acceptance. These blocks do not change solver scoring, room geometry schemas or the protected main branch.
