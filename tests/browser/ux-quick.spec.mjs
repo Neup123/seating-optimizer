@@ -132,8 +132,23 @@ test.describe("@quick UX regression", () => {
   });
 
   test("responsive empty and configured screens stay navigable; active state and focus are visible", async ({ page }, info) => {
-    await page.setViewportSize({width: 390, height: 844});
+    await page.setViewportSize({width: 320, height: 844});
     await page.goto("/");
+    const nav = page.locator(".nav");
+    const navBox = await nav.boundingBox();
+    const tabs = nav.getByRole("button");
+    await expect(tabs).toHaveCount(4);
+    for (const name of ["Guest import", "Rules", "Venue map", "Seating plan"]) {
+      const tab = nav.getByRole("button", {name, exact:true});
+      const box = await tab.boundingBox();
+      expect(box.x, name + " left edge").toBeGreaterThanOrEqual(navBox.x - 1);
+      expect(box.x + box.width, name + " right edge").toBeLessThanOrEqual(navBox.x + navBox.width + 1);
+      expect(box.height, name + " touch target").toBeGreaterThanOrEqual(40);
+      await tab.click();
+      await expect(nav.getByRole("button", {name, exact:true})).toHaveAttribute("aria-current", "page");
+    }
+    await page.screenshot({path: info.outputPath("quick-mobile-navigation-320.png")});
+    await page.setViewportSize({width: 390, height: 844});
     for (const screen of ["import", "map", "rules", "plan"]) {
       await navigate(page, screen);
       await assertFits(page, screen);
