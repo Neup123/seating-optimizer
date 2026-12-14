@@ -1,0 +1,87 @@
+name: Venue prototype owner-review screenshots
+on:
+  push:
+    branches: [review/venue-prototype-screenshots]
+    paths: [.github/workflows/venue-owner-review.yml]
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Capture the eight review states from unchanged prototype
+        run: |
+          test "$(git hash-object prototypes/venue-editor-121-123.html)" = 18f8f42d5fee410c3b178f2da968e762bf0142a5
+          mkdir -p venue-review
+          node --input-type=module <<'JS'
+          import { chromium } from 'playwright';
+          import { expect } from '@playwright/test';
+          import { pathToFileURL } from 'node:url';
+          import { resolve } from 'node:path';
+          const browser = await chromium.launch({headless:true});
+          const url = pathToFileURL(resolve('prototypes/venue-editor-121-123.html')).href;
+          const errors=[];
+          const shot=(page,name,fullPage=false)=>page.screenshot({path:'venue-review/'+name+'.png',fullPage,animations:'disabled'});
+          const desktop=await browser.newContext({viewport:{width:1600,height:1000},deviceScaleFactor:2});
+          const p=await desktop.newPage();
+          p.on('pageerror',e=>errors.push(e.message));
+          await p.goto(url);
+          await expect(p.locator('#stats')).toHaveText('5 tables · 48 chairs');
+          await shot(p,'01-desktop-overview');
+          await p.getByRole('button',{name:/Add table/}).click();
+          await expect(p.locator('#stats')).toHaveText('6 tables · 58 chairs');
+          await p.locator('#editor-name').fill('Banquet table');
+          await p.locator('#editor-name').press('Tab');
+          await expect(p.locator('#list')).toContainText('Banquet table');
+          const handle=p.locator('#canvas g[data-id="T6"] rect.resize');
+          const b=await handle.boundingBox();
+          await p.mouse.move(b.x+b.width/2,b.y+b.height/2);
+          await p.mouse.down();
+          await p.mouse.move(b.x+b.width/2+24,b.y+b.height/2+16,{steps:8});
+          await p.mouse.up();
+          await p.locator('#editor summary').click();
+          await shot(p,'02-desktop-table-editing');
+          await p.getByRole('button',{name:'Edit room outline'}).click();
+          const canvas=p.locator('#canvas'), bounds=await canvas.boundingBox();
+          for(const [x,y] of [[.035,.07],[.96,.07],[.96,.93],[.035,.93]]) {
+            await canvas.click({position:{x:bounds.width*x,y:bounds.height*y}});
+          }
+          await shot(p,'03-desktop-room-outline-editing');
+          await p.getByRole('button',{name:'Save outline'}).click();
+          await expect(p.locator('#toast')).toContainText('Room outline saved');
+          await shot(p,'04-desktop-room-outline-saved');
+          await desktop.close();
+          const mobile=await browser.newContext({viewport:{width:390,height:844},deviceScaleFactor:2,isMobile:true,hasTouch:true});
+          const m=await mobile.newPage();
+          m.on('pageerror',e=>errors.push(e.message));
+          await m.goto(url);
+          await expect(m.locator('#stats')).toHaveText('5 tables · 48 chairs');
+          await shot(m,'05-mobile-overview');
+          await shot(m,'06-mobile-full-page',true);
+          await m.getByRole('button',{name:/Add table/}).click();
+          await expect(m.locator('#stats')).toHaveText('6 tables · 58 chairs');
+          await expect(m.locator('#editor-name')).toBeFocused();
+          await shot(m,'07-mobile-add-table');
+          await shot(m,'08-mobile-add-full-page',true);
+          await mobile.close();
+          await browser.close();
+          expect(errors).toEqual([]);
+          JS
+          test "$(find venue-review -name '*.png' | wc -l)" -eq 8
+          ls -lh venue-review
+      - uses: actions/upload-artifact@v4
+        with:
+          name: venue-editor-owner-review
+          path: venue-review/*.png
+          if-no-files-found: error
+          retention-days: 30
