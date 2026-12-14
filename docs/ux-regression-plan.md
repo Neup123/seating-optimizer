@@ -12,3 +12,18 @@ Coverage: CSV mapping and import, floor/table creation and capacity autosave, ru
 4. Full acceptance: exact-head CI, live deployed check, screenshot review and remaining findings ledger.
 
 Screenshots are synthetic, generated from the running app and retained as CI artifacts. No guest-bearing production records.
+
+## Import replacement contract
+
+The accepted guest list and its mapping are distinct from the pending replacement preview. This is a draft boundary, not a second solver state. The browser remains the single writer; the API import result is authoritative.
+
+| Current situation | Operator action | Next situation and side effects |
+| --- | --- | --- |
+| No draft or an existing draft | Select a readable spreadsheet | Replacement preview is pending. Keep the accepted guest list, accepted column labels and seating plan. |
+| Pending preview | Edit or validate mapping | Update draft mapping and diagnostics only. |
+| Pending preview | Import returns errors or request fails | Keep accepted guest list, accepted mapping and seating plan. Show the actionable error; do not silently import a partial list. |
+| Pending preview | Import succeeds | Replace accepted guests and mapping together; discard source bytes; invalidate the previous seating plan. |
+| Pending preview, source unavailable after reload | Reopen screen | Keep preview metadata read-only and show the requirement to choose the spreadsheet again. |
+| Any situation | Explicit confirmed new session or privacy erase | Reset the session according to existing reset/privacy contract. |
+
+A pending replacement is visibly identified on every screen while an accepted guest list remains active. Existing sessions without the accepted mapping field fall back to their last saved mapping until the first new preview. The accepted mapping is used for print-column labels, never an unapplied draft. No solver changes or API schema changes.
