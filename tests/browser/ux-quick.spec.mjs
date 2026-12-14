@@ -101,6 +101,36 @@ test.describe("@quick UX regression", () => {
     expect(errors).toEqual([]);
   });
 
+  test("workspace stays top-aligned and measured forms share the heading edge", async ({ page }, info) => {
+    await page.goto("/");
+    const desktopY = [];
+    for (const screen of ["import", "rules", "map", "plan"]) {
+      await navigate(page, screen);
+      const heading = await page.locator("main h1").boundingBox();
+      desktopY.push(heading.y);
+      const form = screen === "rules" ? page.locator(".rules-v2") :
+        page.locator("main .form-measure").first();
+      if (screen !== "plan") {
+        await expect(form).toBeVisible();
+        const bounds = await form.boundingBox();
+        expect(Math.abs(bounds.x - heading.x), screen + " heading/form left edges").toBeLessThanOrEqual(1);
+      }
+      await assertFits(page, screen);
+    }
+    expect(Math.max(...desktopY) - Math.min(...desktopY), "desktop heading must not jump").toBeLessThanOrEqual(1);
+    await navigate(page, "rules");
+    await page.screenshot({path: info.outputPath("quick-rules-empty-aligned.png")});
+    await page.setViewportSize({width: 390, height: 844});
+    for (const screen of ["import", "rules", "map", "plan"]) {
+      await navigate(page, screen);
+      const sidebar = await page.locator(".sidebar").boundingBox();
+      const heading = await page.locator("main h1").boundingBox();
+      expect(sidebar.height, screen + " mobile navigation height").toBeLessThanOrEqual(130);
+      expect(heading.y - (sidebar.y + sidebar.height), screen + " mobile header gap").toBeLessThanOrEqual(30);
+      await assertFits(page, screen);
+    }
+  });
+
   test("responsive empty and configured screens stay navigable; active state and focus are visible", async ({ page }, info) => {
     await page.setViewportSize({width: 390, height: 844});
     await page.goto("/");
