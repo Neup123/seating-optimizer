@@ -247,7 +247,7 @@ test("single-floor venue template retains rules and capacities before guest impo
   await page.locator("#load-template").click();
   await expect(page.locator("#notice")).toContainText("Loaded template");
   await expect(page.locator("#table-H1-capacity")).toHaveValue("4");
-  await expect(page.locator(".pill").nth(2)).toContainText("1 rules");
+  await expect(page.locator(".pill").nth(2)).toContainText("1 rule");
   await shot(page,info,"20-restored-template");
   await upload(page,"guests.csv","Guest Name,Party Size\nAlpha,2\n");
   await page.locator("#nav-plan").click();

@@ -4,7 +4,8 @@
   "name": "seating-optimizer-ui-tests",
   "scripts": {
     "test:ui": "node --test tests/ui/*.test.mjs",
-    "test:browser": "playwright test --config playwright.config.mjs"
+    "test:browser": "playwright test --config playwright.config.mjs",
+    "test:quick": "npm run test:ui && npm run test:browser -- --grep @quick"
   },
   "devDependencies": {
     "@playwright/test": "^1.56.0",

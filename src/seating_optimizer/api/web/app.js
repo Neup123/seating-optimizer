@@ -2,7 +2,7 @@
 import { renderPlanWorkspace } from "./plan-workspace.js";
 import { renderGenericRules, tablePropertyVocabulary, displayRuleName, describeRuleEffect } from "./v2-rules.js";
 const SVG_NS = "http://www.w3.org/2000/svg";
-const SCREENS = [["import", "Guest import"], ["rules", "Rules"], ["map", "Venue map"], ["plan", "Seating plan"]];
+const SCREENS = [["import", "Guest import", "Guests"], ["rules", "Rules", "Rules"], ["map", "Venue map", "Venue"], ["plan", "Seating plan", "Plan"]];
 const LIST_VIEWS = new Set(["people", "people-floor", "groups", "groups-table", "not-seated"]);
 const SESSION_KEY = "seating-optimizer:session:v2";
 const LEGACY_SESSION_KEY = "seating-optimizer:session:v1";
@@ -10,7 +10,7 @@ const TEMPLATES_KEY = "seating-optimizer:templates:v2";
 const LEGACY_TEMPLATES_KEY = "seating-optimizer:templates:v1";
 const SESSION_RETENTION_MS = 7 * 24 * 60 * 60 * 1000; // Seven days since last saved change.
 const SESSION_FIELDS = ["screen", "view", "importFile", "preview", "mapping", "importResult",
-  "guests", "ruleEngine", "ruleMechanism", "ruleQuery", "expandedRuleId", "rules", "nextRule", "zones", "tables", "layout",
+  "acceptedImportMapping", "guests", "ruleEngine", "ruleMechanism", "ruleQuery", "expandedRuleId", "rules", "nextRule", "zones", "tables", "layout",
   "focusedFloor", "sessionId", "seconds", "reviewListMode", "plan", "lastGoodPlan", "planStale", "cardsPerPage", "includeReasons", "listFields", "notice", "error", "templateName", "templateSelected", "templateDrawerOpen", "selectedPlanItem", "expandedPartyKey", "workspaceQuery", "workspaceFloor", "workspaceSort", "focusedTableId", "printFormat", "manualInstructions", "nextManualId", "advancedSolver"];
 
 function storedJSON(key, fallback) {
@@ -163,12 +163,13 @@ function iconAction(title, kind, callback, className = "secondary icon-button", 
   if (showText) b.append(element("span","",title));
   return b;
 }
-function fileControl(title, input) {
+function fileControl(title, input, visibleLabel = "") {
   // Keep the file input programmable and accessible without native chooser chrome.
   input.classList.add("visually-hidden-file");
   input.setAttribute("aria-label", title);
   const chooser = iconAction(title, "upload", () => input.click(),
-    "secondary icon-button", input.id + "-trigger");
+    visibleLabel ? "secondary labeled-icon" : "secondary icon-button", input.id + "-trigger");
+  if (visibleLabel) chooser.append(element("span", "", visibleLabel));
   return append(element("div", "file-picker"), chooser, input);
 }
 function textField(label, value, onChange, options = {}) {
@@ -288,7 +289,7 @@ export function createApp(root, api = createGateway()) {
   function emptySession() {
     return {
       screen: "import", view: "table", viewContent: null, viewError: "",
-      importFile: null, preview: null, mapping: {}, importResult: null, guests: [],
+      importFile: null, preview: null, mapping: {}, acceptedImportMapping: null, importResult: null, guests: [],
       catalog: [], statusCapabilities: null, ruleEngine: "intra", ruleMechanism: "split_term", ruleQuery: "", expandedRuleId: null, rules: [], nextRule: 1,
       zones: [], tables: [], layout: { floors: [] }, focusedFloor: "",
       sessionId: "session-" + Date.now().toString(36), seconds: 5, reviewListMode:"table", advancedSolver: false, solving: false, plan: null, lastGoodPlan: null, planStale: false, pendingNewSession: false, restoredAfterFailure: false, mobileVenuePane: "map", cardsPerPage: 1, includeReasons: false, listFields: [],
@@ -347,6 +348,7 @@ export function createApp(root, api = createGateway()) {
   let viewObjectUrl = null;
   let listContentEndpoint = null;
   let viewRequest = 0;
+  let inputRevision = 0;
   let working = false;
   let noticesIssued = 0;
   let confirmingErase = false;
@@ -429,6 +431,8 @@ export function createApp(root, api = createGateway()) {
     invalidate();
   }
   function clearBrowserData() {
+    if (working) { announce("Finish the current operation before clearing saved data.", true); return; }
+    ++inputRevision; ++viewRequest; clearObjectUrl();
     const catalog = state.catalog;
     const statusCapabilities = state.statusCapabilities;
     // Saved templates can contain named party targets, so clear both versions as well.
@@ -445,6 +449,8 @@ export function createApp(root, api = createGateway()) {
     }
   }
   function newSession() {
+    if (working) { announce("Finish the current operation before starting a new session.", true); return; }
+    ++inputRevision; ++viewRequest;
     const catalog = state.catalog;
     const statusCapabilities = state.statusCapabilities;
     clearObjectUrl();
@@ -456,6 +462,7 @@ export function createApp(root, api = createGateway()) {
     announce("New empty session started. Saved configuration templates are still available.");
   }
   function requestNewSession() {
+    if (working) { announce("Finish the current operation before starting a new session.", true); return; }
     state.pendingNewSession = true;
     render();
     // An accidental Enter can only open this confirmation. Focus the safe choice.
@@ -495,6 +502,7 @@ export function createApp(root, api = createGateway()) {
     finally { working = false; }
   }
   function invalidate() {
+    ++inputRevision;
     if (["optimal", "feasible"].includes(state.plan?.status))
       state.lastGoodPlan = deepCopy(state.plan);
     if (state.lastGoodPlan) state.planStale = true;
@@ -504,6 +512,7 @@ export function createApp(root, api = createGateway()) {
     clearObjectUrl(); ++viewRequest;
   }
   function currentFloor() { return state.layout.floors.find(f => f.zone_id === state.focusedFloor); }
+  function floorName(id) { return state.zones.find(z => z.id === id)?.name || id || "Unspecified floor"; }
   function configuredTables() { return state.tables.filter(t => Number.isInteger(Number(t.capacity)) && Number(t.capacity) > 0); }
   function projectProblem() {
     assertValidPatternCounts();
@@ -523,8 +532,11 @@ export function createApp(root, api = createGateway()) {
       layout: state.layout.floors.length ? state.layout : null
     };
   }
+  function importDraftPending() {
+    return Boolean(state.preview && (!state.importResult || state.importResult.issues?.some(i => i.severity === "error")));
+  }
   function importColumnHeaders() {
-    return new Map(Object.entries(state.mapping || {})
+    return new Map(Object.entries(state.acceptedImportMapping ?? state.mapping ?? {})
       .filter(([, target]) => typeof target === "string" && target.startsWith("attribute."))
       .map(([header, target]) => [target.slice("attribute.".length), header]));
   }
@@ -571,9 +583,11 @@ export function createApp(root, api = createGateway()) {
     sidebar.append(brand);
     const nav = element("nav", "nav");
     nav.setAttribute("aria-label", "Workflow screens");
-    SCREENS.forEach(([screen, name], index) => {
+    SCREENS.forEach(([screen, name, shortName], index) => {
       const b = action("", () => { state.screen = screen; render(); }, "");
-      b.append(element("span", "step", "0" + (index + 1)), element("span", "", name));
+      b.append(element("span", "step", "0" + (index + 1)), element("span", "nav-label", name),
+        element("span", "nav-label-short", shortName));
+      b.setAttribute("aria-label", name);
       b.id = "nav-" + screen;
       if (state.screen === screen) b.setAttribute("aria-current", "page");
       nav.append(b);
@@ -589,6 +603,9 @@ export function createApp(root, api = createGateway()) {
       return;
     }
     if (persist !== false && !state.needsMigration) saveSession();
+    // Rebuilding the DOM must not break keyboard navigation between stable controls.
+    const active = document.activeElement;
+    const focusedId = root.contains(active) && active.type !== "file" ? active.id : null;
     root.replaceChildren();
     const shell = element("div", "shell");
     shell.append(drawHeader());
@@ -604,16 +621,17 @@ export function createApp(root, api = createGateway()) {
     };
     text.append(element("h1", "", title), element("p", "", subtitles[state.screen]));
     const stats = element("div", "stats");
-    stats.append(element("span", "pill", state.guests.length + " guests"),
-      element("span", "pill", state.tables.length + " tables"),
-      element("span", "pill", state.rules.length + " rules"));
+    for (const [count, noun] of [[state.guests.length, "guest"], [state.tables.length, "table"], [state.rules.length, "rule"]])
+      stats.append(element("span", "pill", count + " " + noun + (count === 1 ? "" : "s")));
     header.append(text, stats);
     main.append(header);
-    const newButton = action("＋", requestNewSession, "quiet small icon-button", "new-session");
+    const newButton = action("New session", requestNewSession, "quiet small", "new-session");
     newButton.title = "Start a new empty session";
     newButton.setAttribute("aria-label", newButton.title);
-    main.append(row(newButton, element("span", "save-state", state.storageWarning
-      ? "Changes could not be saved" : "✓ Saved locally")));
+    const sessionBar = row(newButton, element("span", "save-state", state.storageWarning
+      ? "Changes could not be saved" : "✓ Saved locally"));
+    sessionBar.classList.add("session-controls");
+    main.append(sessionBar);
     if (state.pendingNewSession) {
       const confirmation = element("section", "card reset-confirmation");
       confirmation.id = "new-session-confirmation";
@@ -637,6 +655,12 @@ export function createApp(root, api = createGateway()) {
     notice.setAttribute("role", "status");
     notice.id = "notice";
     if (state.notice) main.append(notice);
+    if (importDraftPending() && state.guests.length) {
+      const draftNotice = element("p", "problem warning",
+        "Replacement guest list not imported. The current guest list and seating remain active.");
+      draftNotice.id = "import-draft-notice";
+      main.append(draftNotice);
+    }
     if (state.error && state.retryAction) {
       main.append(row(action("Retry failed action", () => attempt(state.retryAction),
         "primary", "retry-action")));
@@ -647,6 +671,9 @@ export function createApp(root, api = createGateway()) {
     else main.append(renderPlan());
     shell.append(main);
     root.append(shell);
+    const replacement = focusedId && document.getElementById(focusedId);
+    if (replacement && root.contains(replacement) && !replacement.disabled)
+      replacement.focus({preventScroll:true});
   }
 
   function renderImport() {
@@ -660,16 +687,20 @@ export function createApp(root, api = createGateway()) {
       const base64 = await encodeFile(selected);
       const uploaded = { filename: selected.name, content_base64: base64 };
       const preview = await api.post("/v1/import/preview", uploaded);
+      if (state.guests.length && state.acceptedImportMapping === null)
+        state.acceptedImportMapping = deepCopy(state.mapping);
       state.importFile = uploaded;
       state.preview = preview;
       state.mapping = { ...preview.mapping };
       state.importResult = null;
-      state.guests = [];
-      invalidate();
       announce("Header preview loaded. Review the mapping and import the guests.");
     }));
-    form.append(fileControl("Choose guest list spreadsheet (CSV or XLSX)", file));
+    const picker = fileControl("Choose guest list spreadsheet (CSV or XLSX)", file, "Choose guest list");
+    if (!state.preview) picker.querySelector("button").classList.replace("secondary", "primary");
+    form.append(picker, element("span", "file-format", "CSV or XLSX"));
     if (state.importFile) form.append(element("p", "muted", "Selected: " + state.importFile.filename));
+    if (!state.preview && state.guests.length)
+      form.append(element("p", "counter", "Current guest list: " + state.guests.length + " guests"));
     area.append(form);
     const privacy = element("section", "privacy-controls");
     privacy.append(element("p", "muted", "This browser saves a working session for 7 days after its last change. Raw spreadsheet bytes are discarded after import. Templates stay until removed and may contain party names."));
@@ -681,11 +712,21 @@ export function createApp(root, api = createGateway()) {
       privacy.append(row(action("Erase saved data", clearBrowserData, "danger small", "confirm-clear-guest-data"),
         action("Cancel", () => { confirmingErase = false; render(); }, "quiet small", "cancel-clear-guest-data")));
     }
-    area.append(privacy);
-    if (!state.preview) return area;
+    if (!state.preview) { area.append(privacy); return area; }
 
     const mappingCard = card("Map columns");
-    mappingCard.append(element("span", "draft-status", "Draft mapping · Saved locally"));
+    const sourceAvailable = Boolean(state.importFile?.content_base64);
+    const mappingStatus = sourceAvailable ? "Draft mapping · Saved locally" : importDraftPending()
+      ? "Draft mapping · Re-select spreadsheet to continue"
+      : "Imported mapping · Choose a spreadsheet to change it";
+    const mappingBar = row(element("span", "draft-status", mappingStatus));
+    if (importDraftPending()) mappingBar.append(action("Discard draft", () => {
+      if (working) return;
+      state.importFile = null; state.preview = null; state.importResult = null;
+      state.mapping = deepCopy(state.acceptedImportMapping ?? {});
+      announce("Import draft discarded." + (state.guests.length ? " Current guest list retained." : ""));
+    }, "quiet small", "discard-import-draft"));
+    mappingCard.append(mappingBar);
     const choices = [["", "Unmapped (preserve as attribute)"],
       ["name", "Guest / registration name"], ["size", "Party size"],
        ["lap_infants", "Infants on lap (no chair)"],
@@ -694,14 +735,17 @@ export function createApp(root, api = createGateway()) {
       ["attribute.age_layer", "Attribute: age layer"],
       ["attribute.mobility", "Attribute: mobility"], ["custom", "Custom attribute..."]];
     const sheet = element("div", "table-scroll");
-    const table = document.createElement("table");
-    const head = element("thead");
-    const tr = element("tr");
-    ["Source column", "Criterion", "Target field", "Preview value"].forEach(t => tr.append(element("th", "", t)));
+    const table = element("table", "mapping-table");
+    table.setAttribute("role", "table");
+    const head = element("thead"); head.setAttribute("role", "rowgroup");
+    const tr = element("tr"); tr.setAttribute("role", "row");
+    ["Source column", "Criterion", "Target field", "Preview value"].forEach(t => {
+      const th = element("th", "", t); th.setAttribute("role", "columnheader"); tr.append(th);
+    });
     head.append(tr); table.append(head);
-    const body = element("tbody");
+    const body = element("tbody"); body.setAttribute("role", "rowgroup");
     state.preview.headers.forEach(header => {
-      const rowEl = element("tr");
+      const rowEl = element("tr"); rowEl.setAttribute("role", "row");
       rowEl.append(element("td", "", header));
       const targetIsCriterion = (state.mapping[header] || "").startsWith("attribute.") ||
         !["name","size","lap_infants","group_id","group_name"].includes(state.mapping[header]);
@@ -717,15 +761,22 @@ export function createApp(root, api = createGateway()) {
         else state.mapping[header] = next;
         render();
       }, { id: "map-" + header.replace(/[^a-z0-9]+/gi, "-").toLowerCase() });
+      sel.querySelector("span").classList.add("mapping-target-label");
+      sel.querySelector("select").disabled = !sourceAvailable;
       cell.append(sel);
       if (selected === "custom") {
         const custom = textField("Attribute key", value.startsWith("attribute.") ?
           value.slice(10) : "", next => { state.mapping[header] = "attribute." + next; render(); }, {
           id: "custom-" + header.replace(/[^a-z0-9]+/gi, "-").toLowerCase()
         });
+        custom.querySelector("input").disabled = !sourceAvailable;
         cell.append(custom);
       }
-      rowEl.append(cell, element("td", "sample", state.preview.sample_rows[0]?.[header] || "—"));
+      const example = element("td", "sample");
+      example.append(element("span", "mapping-preview-label", "Example: "),
+        document.createTextNode(String(state.preview.sample_rows[0]?.[header] ?? "—")));
+      rowEl.append(cell, example);
+      for (const td of rowEl.children) td.setAttribute("role", "cell");
       body.append(rowEl);
     });
     table.append(body); sheet.append(table); mappingCard.append(sheet);
@@ -752,11 +803,11 @@ export function createApp(root, api = createGateway()) {
       const result = await api.post("/v1/import", { ...state.importFile, mapping: state.mapping, header_aliases: {} });
       state.importResult = result;
       if (result.issues.some(i => i.severity === "error")) {
-        state.guests = [];
-        invalidate();
-        announce("Import blocked: fix the reported errors. No rows were silently accepted.", true);
+        announce("Import blocked: fix the reported errors. No rows were silently accepted." +
+          (state.guests.length ? " The previous guest list remains active." : ""), true);
       } else {
         state.guests = result.guests;
+        state.acceptedImportMapping = deepCopy(result.mapping || state.mapping);
         // Keep the mapping and file name but not raw base64 source data in localStorage.
         if (state.importFile) state.importFile = { filename: state.importFile.filename };
         invalidate();
@@ -781,8 +832,9 @@ export function createApp(root, api = createGateway()) {
             staleInstructions.length + " manual direction(s) refer to missing registrations. Rebind them before solving." : ""),
           Boolean(staleRules.length || staleInstructions.length));
       }
-    }), "primary icon-button", "import-guests"));
-    buttons.querySelector("#import-guests").disabled = duplicateMappings.length > 0;
+    }), "primary labeled-icon", "import-guests", true));
+    buttons.querySelector("#preview-mapping").disabled = !sourceAvailable;
+    buttons.querySelector("#import-guests").disabled = !sourceAvailable || duplicateMappings.length > 0;
     mappingCard.append(buttons);
     area.append(mappingCard);
     if (state.preview.issues?.length || state.importResult?.issues?.length) {
@@ -808,6 +860,7 @@ export function createApp(root, api = createGateway()) {
     if (state.importResult && !state.importResult.issues.some(i => i.severity === "error")) {
       area.append(append(card("Import complete"), element("p", "counter", state.guests.length + " guests are ready for optimization.")));
     }
+    area.append(privacy);
     return area;
   }
 
@@ -1062,9 +1115,8 @@ export function createApp(root, api = createGateway()) {
     }
     if (!currentFloor()) state.focusedFloor = state.layout.floors[0].zone_id;
     const layout = currentFloor();
-    const panel = card("Tables on " + (state.zones.find(z => z.id === layout.zone_id)?.name || layout.zone_id));
-    panel.append(selectField("Floor", state.layout.floors.map(f => [f.zone_id,
-      state.zones.find(z => z.id === f.zone_id)?.name || f.zone_id]),
+    const panel = card("Tables on " + floorName(layout.zone_id));
+    panel.append(selectField("Floor", state.layout.floors.map(f => [f.zone_id, floorName(f.zone_id)]),
       state.focusedFloor, value => { state.focusedFloor = value; render(); }, { id: "floor-select" }));
 
     const mobileTabs = element("div", "venue-mobile-tabs segmented");
@@ -1452,10 +1504,13 @@ export function createApp(root, api = createGateway()) {
     controls.append(row(
       action("Optimize seating", () => attempt(async () => {
         const problem = projectProblem();
+        const revision = inputRevision;
+        const discardObsoleteSolve = () => announce("Planning inputs changed while optimizing. Optimize again to update the seating.");
         state.solving = true; render();
         let plan;
         try { plan = await api.post("/v2/solve", problem); }
         catch (error) {
+          if (revision !== inputRevision) { discardObsoleteSolve(); return; }
           // An unsuccessful request is not an instruction to discard the last solved seating.
           if (!state.plan && state.lastGoodPlan && !state.planStale)
             state.plan = deepCopy(state.lastGoodPlan);
@@ -1463,6 +1518,7 @@ export function createApp(root, api = createGateway()) {
           throw error;
         }
         finally { state.solving = false; render(); }
+        if (revision !== inputRevision) { discardObsoleteSolve(); return; }
         state.plan = plan;
         state.planStale = false;
         state.restoredAfterFailure = false;
@@ -1701,7 +1757,7 @@ export function createApp(root, api = createGateway()) {
       }
       area.append(panel);
       area.append(renderPlanWorkspace(state, {
-        partyName, partyMembers, refresh: render,
+        partyName, partyMembers, floorName, refresh: render,
         proposeReassignment, applyReassignment, removeInstruction, unseatParty
       }));
       const overflowPreview = renderNotSeatedInAlarm();
@@ -1826,7 +1882,7 @@ export function createApp(root, api = createGateway()) {
       }
     } else {
       views.append(renderPlanWorkspace(state, {
-        partyName, partyMembers, refresh: render,
+        partyName, partyMembers, floorName, refresh: render,
         proposeReassignment, applyReassignment, removeInstruction, unseatParty, explainRuleRefs
       }));
     }
@@ -1848,14 +1904,14 @@ export function createApp(root, api = createGateway()) {
       message: c.description + " (lost " + c.lost_points + (c.lost_points === 1 ? " point)" : " points)")
     }))));
     const tableWrap = element("div", "table-scroll");
-    const table = document.createElement("table");
+    const table = element("table", "capacity-summary");
     const head = element("tr");
     ["Table", "Floor", "Occupied", "Capacity", "Empty chairs"].forEach(x => head.append(element("th", "", x)));
     table.append(append(element("thead"),head));
     const body = element("tbody");
     (plan.tables || []).forEach(t => {
       const r = element("tr");
-      [t.table_id, t.zone_id, t.occupied, t.capacity, t.empty_seats].forEach(x => r.append(element("td", "", x)));
+      [t.table_id, floorName(t.zone_id), t.occupied, t.capacity, t.empty_seats].forEach(x => r.append(element("td", "", x)));
       body.append(r);
     });
     table.append(body); tableWrap.append(table); compromises.append(tableWrap); area.append(compromises);

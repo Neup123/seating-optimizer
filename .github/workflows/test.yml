@@ -1,9 +1,12 @@
 name: Seating core API and browser tests
 on:
   push:
-    branches: [main]
+    branches: [main, 'integration/**']
   pull_request:
-    branches: [main]
+    branches: [main, 'integration/**']
+concurrency:
+  group: seating-ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -39,12 +42,12 @@ jobs:
         run: python -m pip install -e ".[api,test]"
       - name: Install browser test dependencies
         run: npm ci --no-audit --no-fund
-      - name: Run DOM tests for all four UI screens
-        run: npm run test:ui
       - name: Install Chromium for true end-to-end tests
         run: npx playwright install --with-deps chromium
-      - name: Run 120-guest browser golden test against live FastAPI
-        run: npm run test:browser
+      - name: Fast UX regression gate (DOM and small real browser journeys)
+        run: time npm run test:quick -- --output=quick-test-results
+      - name: Remaining browser acceptance scenarios against live FastAPI
+        run: npm run test:browser -- --grep-invert @quick
       - name: Preserve Phase 3 browser screenshots and traces
         if: always()
         uses: actions/upload-artifact@v4
@@ -53,6 +56,10 @@ jobs:
           path: |
             test-results/**/*.png
             test-results/**/*.zip
+            quick-test-results/**/*.png
+            quick-test-results/**/*.zip
+            test-results/**/error-context.md
+            quick-test-results/**/error-context.md
           if-no-files-found: ignore
           retention-days: 14
 
