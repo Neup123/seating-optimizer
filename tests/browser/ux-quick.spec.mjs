@@ -99,6 +99,9 @@ test.describe("@quick UX regression", () => {
     expect(plan.tables.every(table => table.occupied <= table.capacity)).toBe(true);
     expect(response.request().postDataJSON().tables.find(table => table.id === "T2").capacity).toBe(3);
     await expect(page.locator(".working-table-section").first()).toBeVisible();
+    await expect(page.locator(".working-table-section").first()).toContainText("Regression hall");
+    await expect(page.locator("#plan-filter-floor option").last()).toHaveText("Regression hall");
+    await expect(page.locator(".capacity-summary tbody").first()).toContainText("Regression hall");
     await page.screenshot({path: info.outputPath("quick-plan.png")});
     await page.locator(".plan-check input").first().check();
     await expect(page.locator("#plan-selection")).toContainText("people");
