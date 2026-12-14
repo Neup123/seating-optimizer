@@ -10,7 +10,7 @@ const TEMPLATES_KEY = "seating-optimizer:templates:v2";
 const LEGACY_TEMPLATES_KEY = "seating-optimizer:templates:v1";
 const SESSION_RETENTION_MS = 7 * 24 * 60 * 60 * 1000; // Seven days since last saved change.
 const SESSION_FIELDS = ["screen", "view", "importFile", "preview", "mapping", "importResult",
-  "guests", "ruleEngine", "ruleMechanism", "ruleQuery", "expandedRuleId", "rules", "nextRule", "zones", "tables", "layout",
+  "acceptedImportMapping", "guests", "ruleEngine", "ruleMechanism", "ruleQuery", "expandedRuleId", "rules", "nextRule", "zones", "tables", "layout",
   "focusedFloor", "sessionId", "seconds", "reviewListMode", "plan", "lastGoodPlan", "planStale", "cardsPerPage", "includeReasons", "listFields", "notice", "error", "templateName", "templateSelected", "templateDrawerOpen", "selectedPlanItem", "expandedPartyKey", "workspaceQuery", "workspaceFloor", "workspaceSort", "focusedTableId", "printFormat", "manualInstructions", "nextManualId", "advancedSolver"];
 
 function storedJSON(key, fallback) {
@@ -289,7 +289,7 @@ export function createApp(root, api = createGateway()) {
   function emptySession() {
     return {
       screen: "import", view: "table", viewContent: null, viewError: "",
-      importFile: null, preview: null, mapping: {}, importResult: null, guests: [],
+      importFile: null, preview: null, mapping: {}, acceptedImportMapping: null, importResult: null, guests: [],
       catalog: [], statusCapabilities: null, ruleEngine: "intra", ruleMechanism: "split_term", ruleQuery: "", expandedRuleId: null, rules: [], nextRule: 1,
       zones: [], tables: [], layout: { floors: [] }, focusedFloor: "",
       sessionId: "session-" + Date.now().toString(36), seconds: 5, reviewListMode:"table", advancedSolver: false, solving: false, plan: null, lastGoodPlan: null, planStale: false, pendingNewSession: false, restoredAfterFailure: false, mobileVenuePane: "map", cardsPerPage: 1, includeReasons: false, listFields: [],
@@ -525,8 +525,11 @@ export function createApp(root, api = createGateway()) {
       layout: state.layout.floors.length ? state.layout : null
     };
   }
+  function importDraftPending() {
+    return Boolean(state.preview && (!state.importResult || state.importResult.issues?.some(i => i.severity === "error")));
+  }
   function importColumnHeaders() {
-    return new Map(Object.entries(state.mapping || {})
+    return new Map(Object.entries(state.acceptedImportMapping ?? state.mapping ?? {})
       .filter(([, target]) => typeof target === "string" && target.startsWith("attribute."))
       .map(([header, target]) => [target.slice("attribute.".length), header]));
   }
@@ -642,6 +645,12 @@ export function createApp(root, api = createGateway()) {
     notice.setAttribute("role", "status");
     notice.id = "notice";
     if (state.notice) main.append(notice);
+    if (importDraftPending() && state.guests.length) {
+      const draftNotice = element("p", "problem warning",
+        "Replacement guest list not imported. The current guest list and seating remain active.");
+      draftNotice.id = "import-draft-notice";
+      main.append(draftNotice);
+    }
     if (state.error && state.retryAction) {
       main.append(row(action("Retry failed action", () => attempt(state.retryAction),
         "primary", "retry-action")));
@@ -665,12 +674,12 @@ export function createApp(root, api = createGateway()) {
       const base64 = await encodeFile(selected);
       const uploaded = { filename: selected.name, content_base64: base64 };
       const preview = await api.post("/v1/import/preview", uploaded);
+      if (state.guests.length && state.acceptedImportMapping === null)
+        state.acceptedImportMapping = deepCopy(state.mapping);
       state.importFile = uploaded;
       state.preview = preview;
       state.mapping = { ...preview.mapping };
       state.importResult = null;
-      state.guests = [];
-      invalidate();
       announce("Header preview loaded. Review the mapping and import the guests.");
     }));
     const picker = fileControl("Choose guest list spreadsheet (CSV or XLSX)", file, "Choose guest list");
@@ -691,7 +700,11 @@ export function createApp(root, api = createGateway()) {
     if (!state.preview) { area.append(privacy); return area; }
 
     const mappingCard = card("Map columns");
-    mappingCard.append(element("span", "draft-status", "Draft mapping · Saved locally"));
+    const sourceAvailable = Boolean(state.importFile?.content_base64);
+    const mappingStatus = sourceAvailable ? "Draft mapping · Saved locally" : importDraftPending()
+      ? "Draft mapping · Re-select spreadsheet to continue"
+      : "Imported mapping · Choose a spreadsheet to change it";
+    mappingCard.append(element("span", "draft-status", mappingStatus));
     const choices = [["", "Unmapped (preserve as attribute)"],
       ["name", "Guest / registration name"], ["size", "Party size"],
        ["lap_infants", "Infants on lap (no chair)"],
@@ -727,12 +740,14 @@ export function createApp(root, api = createGateway()) {
         render();
       }, { id: "map-" + header.replace(/[^a-z0-9]+/gi, "-").toLowerCase() });
       sel.querySelector("span").classList.add("mapping-target-label");
+      sel.querySelector("select").disabled = !sourceAvailable;
       cell.append(sel);
       if (selected === "custom") {
         const custom = textField("Attribute key", value.startsWith("attribute.") ?
           value.slice(10) : "", next => { state.mapping[header] = "attribute." + next; render(); }, {
           id: "custom-" + header.replace(/[^a-z0-9]+/gi, "-").toLowerCase()
         });
+        custom.querySelector("input").disabled = !sourceAvailable;
         cell.append(custom);
       }
       const example = element("td", "sample");
@@ -766,11 +781,11 @@ export function createApp(root, api = createGateway()) {
       const result = await api.post("/v1/import", { ...state.importFile, mapping: state.mapping, header_aliases: {} });
       state.importResult = result;
       if (result.issues.some(i => i.severity === "error")) {
-        state.guests = [];
-        invalidate();
-        announce("Import blocked: fix the reported errors. No rows were silently accepted.", true);
+        announce("Import blocked: fix the reported errors. No rows were silently accepted." +
+          (state.guests.length ? " The previous guest list remains active." : ""), true);
       } else {
         state.guests = result.guests;
+        state.acceptedImportMapping = deepCopy(result.mapping || state.mapping);
         // Keep the mapping and file name but not raw base64 source data in localStorage.
         if (state.importFile) state.importFile = { filename: state.importFile.filename };
         invalidate();
@@ -796,7 +811,8 @@ export function createApp(root, api = createGateway()) {
           Boolean(staleRules.length || staleInstructions.length));
       }
     }), "primary labeled-icon", "import-guests", true));
-    buttons.querySelector("#import-guests").disabled = duplicateMappings.length > 0;
+    buttons.querySelector("#preview-mapping").disabled = !sourceAvailable;
+    buttons.querySelector("#import-guests").disabled = !sourceAvailable || duplicateMappings.length > 0;
     mappingCard.append(buttons);
     area.append(mappingCard);
     if (state.preview.issues?.length || state.importResult?.issues?.length) {
