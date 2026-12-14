@@ -348,6 +348,7 @@ export function createApp(root, api = createGateway()) {
   let viewObjectUrl = null;
   let listContentEndpoint = null;
   let viewRequest = 0;
+  let inputRevision = 0;
   let working = false;
   let noticesIssued = 0;
   let confirmingErase = false;
@@ -430,6 +431,8 @@ export function createApp(root, api = createGateway()) {
     invalidate();
   }
   function clearBrowserData() {
+    if (working) { announce("Finish the current operation before clearing saved data.", true); return; }
+    ++inputRevision; ++viewRequest; clearObjectUrl();
     const catalog = state.catalog;
     const statusCapabilities = state.statusCapabilities;
     // Saved templates can contain named party targets, so clear both versions as well.
@@ -446,6 +449,8 @@ export function createApp(root, api = createGateway()) {
     }
   }
   function newSession() {
+    if (working) { announce("Finish the current operation before starting a new session.", true); return; }
+    ++inputRevision; ++viewRequest;
     const catalog = state.catalog;
     const statusCapabilities = state.statusCapabilities;
     clearObjectUrl();
@@ -457,6 +462,7 @@ export function createApp(root, api = createGateway()) {
     announce("New empty session started. Saved configuration templates are still available.");
   }
   function requestNewSession() {
+    if (working) { announce("Finish the current operation before starting a new session.", true); return; }
     state.pendingNewSession = true;
     render();
     // An accidental Enter can only open this confirmation. Focus the safe choice.
@@ -496,6 +502,7 @@ export function createApp(root, api = createGateway()) {
     finally { working = false; }
   }
   function invalidate() {
+    ++inputRevision;
     if (["optimal", "feasible"].includes(state.plan?.status))
       state.lastGoodPlan = deepCopy(state.plan);
     if (state.lastGoodPlan) state.planStale = true;
@@ -596,6 +603,9 @@ export function createApp(root, api = createGateway()) {
       return;
     }
     if (persist !== false && !state.needsMigration) saveSession();
+    // Rebuilding the DOM must not break keyboard navigation between stable controls.
+    const active = document.activeElement;
+    const focusedId = root.contains(active) && active.type !== "file" ? active.id : null;
     root.replaceChildren();
     const shell = element("div", "shell");
     shell.append(drawHeader());
@@ -661,6 +671,9 @@ export function createApp(root, api = createGateway()) {
     else main.append(renderPlan());
     shell.append(main);
     root.append(shell);
+    const replacement = focusedId && document.getElementById(focusedId);
+    if (replacement && root.contains(replacement) && !replacement.disabled)
+      replacement.focus({preventScroll:true});
   }
 
   function renderImport() {
@@ -686,6 +699,8 @@ export function createApp(root, api = createGateway()) {
     if (!state.preview) picker.querySelector("button").classList.replace("secondary", "primary");
     form.append(picker, element("span", "file-format", "CSV or XLSX"));
     if (state.importFile) form.append(element("p", "muted", "Selected: " + state.importFile.filename));
+    if (!state.preview && state.guests.length)
+      form.append(element("p", "counter", "Current guest list: " + state.guests.length + " guests"));
     area.append(form);
     const privacy = element("section", "privacy-controls");
     privacy.append(element("p", "muted", "This browser saves a working session for 7 days after its last change. Raw spreadsheet bytes are discarded after import. Templates stay until removed and may contain party names."));
@@ -704,7 +719,14 @@ export function createApp(root, api = createGateway()) {
     const mappingStatus = sourceAvailable ? "Draft mapping · Saved locally" : importDraftPending()
       ? "Draft mapping · Re-select spreadsheet to continue"
       : "Imported mapping · Choose a spreadsheet to change it";
-    mappingCard.append(element("span", "draft-status", mappingStatus));
+    const mappingBar = row(element("span", "draft-status", mappingStatus));
+    if (importDraftPending()) mappingBar.append(action("Discard draft", () => {
+      if (working) return;
+      state.importFile = null; state.preview = null; state.importResult = null;
+      state.mapping = deepCopy(state.acceptedImportMapping ?? {});
+      announce("Import draft discarded." + (state.guests.length ? " Current guest list retained." : ""));
+    }, "quiet small", "discard-import-draft"));
+    mappingCard.append(mappingBar);
     const choices = [["", "Unmapped (preserve as attribute)"],
       ["name", "Guest / registration name"], ["size", "Party size"],
        ["lap_infants", "Infants on lap (no chair)"],
@@ -1482,10 +1504,13 @@ export function createApp(root, api = createGateway()) {
     controls.append(row(
       action("Optimize seating", () => attempt(async () => {
         const problem = projectProblem();
+        const revision = inputRevision;
+        const discardObsoleteSolve = () => announce("Planning inputs changed while optimizing. Optimize again to update the seating.");
         state.solving = true; render();
         let plan;
         try { plan = await api.post("/v2/solve", problem); }
         catch (error) {
+          if (revision !== inputRevision) { discardObsoleteSolve(); return; }
           // An unsuccessful request is not an instruction to discard the last solved seating.
           if (!state.plan && state.lastGoodPlan && !state.planStale)
             state.plan = deepCopy(state.lastGoodPlan);
@@ -1493,6 +1518,7 @@ export function createApp(root, api = createGateway()) {
           throw error;
         }
         finally { state.solving = false; render(); }
+        if (revision !== inputRevision) { discardObsoleteSolve(); return; }
         state.plan = plan;
         state.planStale = false;
         state.restoredAfterFailure = false;
