@@ -163,12 +163,13 @@ function iconAction(title, kind, callback, className = "secondary icon-button", 
   if (showText) b.append(element("span","",title));
   return b;
 }
-function fileControl(title, input) {
+function fileControl(title, input, visibleLabel = "") {
   // Keep the file input programmable and accessible without native chooser chrome.
   input.classList.add("visually-hidden-file");
   input.setAttribute("aria-label", title);
   const chooser = iconAction(title, "upload", () => input.click(),
-    "secondary icon-button", input.id + "-trigger");
+    visibleLabel ? "secondary labeled-icon" : "secondary icon-button", input.id + "-trigger");
+  if (visibleLabel) chooser.append(element("span", "", visibleLabel));
   return append(element("div", "file-picker"), chooser, input);
 }
 function textField(label, value, onChange, options = {}) {
@@ -670,7 +671,9 @@ export function createApp(root, api = createGateway()) {
       invalidate();
       announce("Header preview loaded. Review the mapping and import the guests.");
     }));
-    form.append(fileControl("Choose guest list spreadsheet (CSV or XLSX)", file));
+    const picker = fileControl("Choose guest list spreadsheet (CSV or XLSX)", file, "Choose guest list");
+    if (!state.preview) picker.querySelector("button").classList.replace("secondary", "primary");
+    form.append(picker, element("span", "file-format", "CSV or XLSX"));
     if (state.importFile) form.append(element("p", "muted", "Selected: " + state.importFile.filename));
     area.append(form);
     const privacy = element("section", "privacy-controls");
@@ -683,8 +686,7 @@ export function createApp(root, api = createGateway()) {
       privacy.append(row(action("Erase saved data", clearBrowserData, "danger small", "confirm-clear-guest-data"),
         action("Cancel", () => { confirmingErase = false; render(); }, "quiet small", "cancel-clear-guest-data")));
     }
-    area.append(privacy);
-    if (!state.preview) return area;
+    if (!state.preview) { area.append(privacy); return area; }
 
     const mappingCard = card("Map columns");
     mappingCard.append(element("span", "draft-status", "Draft mapping · Saved locally"));
@@ -696,14 +698,17 @@ export function createApp(root, api = createGateway()) {
       ["attribute.age_layer", "Attribute: age layer"],
       ["attribute.mobility", "Attribute: mobility"], ["custom", "Custom attribute..."]];
     const sheet = element("div", "table-scroll");
-    const table = document.createElement("table");
-    const head = element("thead");
-    const tr = element("tr");
-    ["Source column", "Criterion", "Target field", "Preview value"].forEach(t => tr.append(element("th", "", t)));
+    const table = element("table", "mapping-table");
+    table.setAttribute("role", "table");
+    const head = element("thead"); head.setAttribute("role", "rowgroup");
+    const tr = element("tr"); tr.setAttribute("role", "row");
+    ["Source column", "Criterion", "Target field", "Preview value"].forEach(t => {
+      const th = element("th", "", t); th.setAttribute("role", "columnheader"); tr.append(th);
+    });
     head.append(tr); table.append(head);
-    const body = element("tbody");
+    const body = element("tbody"); body.setAttribute("role", "rowgroup");
     state.preview.headers.forEach(header => {
-      const rowEl = element("tr");
+      const rowEl = element("tr"); rowEl.setAttribute("role", "row");
       rowEl.append(element("td", "", header));
       const targetIsCriterion = (state.mapping[header] || "").startsWith("attribute.") ||
         !["name","size","lap_infants","group_id","group_name"].includes(state.mapping[header]);
@@ -719,6 +724,7 @@ export function createApp(root, api = createGateway()) {
         else state.mapping[header] = next;
         render();
       }, { id: "map-" + header.replace(/[^a-z0-9]+/gi, "-").toLowerCase() });
+      sel.querySelector("span").classList.add("mapping-target-label");
       cell.append(sel);
       if (selected === "custom") {
         const custom = textField("Attribute key", value.startsWith("attribute.") ?
@@ -727,7 +733,11 @@ export function createApp(root, api = createGateway()) {
         });
         cell.append(custom);
       }
-      rowEl.append(cell, element("td", "sample", state.preview.sample_rows[0]?.[header] || "—"));
+      const example = element("td", "sample");
+      example.append(element("span", "mapping-preview-label", "Example: "),
+        document.createTextNode(String(state.preview.sample_rows[0]?.[header] ?? "—")));
+      rowEl.append(cell, example);
+      for (const td of rowEl.children) td.setAttribute("role", "cell");
       body.append(rowEl);
     });
     table.append(body); sheet.append(table); mappingCard.append(sheet);
@@ -783,7 +793,7 @@ export function createApp(root, api = createGateway()) {
             staleInstructions.length + " manual direction(s) refer to missing registrations. Rebind them before solving." : ""),
           Boolean(staleRules.length || staleInstructions.length));
       }
-    }), "primary icon-button", "import-guests"));
+    }), "primary labeled-icon", "import-guests", true));
     buttons.querySelector("#import-guests").disabled = duplicateMappings.length > 0;
     mappingCard.append(buttons);
     area.append(mappingCard);
@@ -810,6 +820,7 @@ export function createApp(root, api = createGateway()) {
     if (state.importResult && !state.importResult.issues.some(i => i.severity === "error")) {
       area.append(append(card("Import complete"), element("p", "counter", state.guests.length + " guests are ready for optimization.")));
     }
+    area.append(privacy);
     return area;
   }
 
