@@ -223,7 +223,7 @@ pre{padding:17px;white-space:pre-wrap;overflow-wrap:anywhere;background:#162e3b;
 .icon-button.danger-icon:hover{background:#fff1ed}
 .draft-status{display:inline-flex;align-items:center;font-size:12px;color:#647680;margin:3px 0 12px}
 .criterion-ready{font-size:12px;color:#176b72;font-weight:700}
-.compact-card{max-width:max-content;padding:17px;margin-bottom:16px;min-width:min(100%,380px)}
+.compact-card{width:fit-content;max-width:100%;padding:17px;margin-bottom:16px;min-width:min(100%,380px)}
 .compact-frame,.criteria-editor,.multi-picker,.value-set{border:1px solid #d6e1e5;border-radius:11px;background:#fbfdfe;padding:12px 13px;min-width:0;max-width:100%}
 .compact-frame legend,.criteria-editor legend,.multi-picker legend,.value-set legend{color:#506b77;font-size:12px;font-weight:750;padding:0 7px}
 .rules-v2{max-width:1020px;margin:0}
@@ -235,8 +235,9 @@ pre{padding:17px;white-space:pre-wrap;overflow-wrap:anywhere;background:#162e3b;
 .compact-field input,.compact-field select{min-width:120px;max-width:240px;width:auto;min-height:36px;padding:7px 10px}
 .compact-field:has(#criterion-field){flex:1}
 .compact-field:has(#criterion-value){flex:1}
-.compact-field:has(#new-rule-mechanism){flex:1;min-width:225px}
-.compact-field:has(#new-rule-engine){flex:1;min-width:175px}
+.compact-field:has(#new-rule-mechanism){flex:1 1 340px;min-width:min(100%,340px);width:auto}
+.compact-field:has(#new-rule-engine){flex:0 1 190px;min-width:175px;width:auto}
+.new-rule-form .compact-field select{width:100%;max-width:100%;min-width:0}
 .criteria-editor{display:inline-block;max-width:100%;width:fit-content}
 .criteria-editor .control-row{align-items:end}
 .value-set{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
@@ -255,7 +256,7 @@ pre{padding:17px;white-space:pre-wrap;overflow-wrap:anywhere;background:#162e3b;
 .rule-switch{display:flex;align-items:center;justify-content:center}
 .rule-accordion-body{padding:14px 18px 18px;border-top:1px solid #e5ecef;display:flex;gap:10px;flex-direction:column;align-items:flex-start;min-width:0}
 .rule-accordion-body>.control-row{align-items:end}
-.rule-accordion-body>.control-row .compact-field:first-child input{min-width:220px}
+
 .rule-fields{display:flex;flex-direction:column;gap:8px;width:100%}
 .rule-fields .criteria-editor{width:max-content}
 .rule-fields .control-row{max-width:100%}
@@ -373,7 +374,7 @@ pre{padding:17px;white-space:pre-wrap;overflow-wrap:anywhere;background:#162e3b;
 .template-content>.row{gap:8px}
 .template-content .icon-button{min-width:36px;min-height:36px;padding:6px 9px}
 #floor-form>#add-floor{justify-self:start;width:38px;min-width:38px;max-width:38px;height:38px;align-self:end}
-.rule-accordion-body>.control-row .compact-field:first-child input{min-width:min(100%,300px);max-width:380px}
+
 .criteria-editor>.control-row>.compact-field{min-width:105px}
 .criteria-editor>.control-row .compact-field:has(#criterion-field){min-width:165px}
 .criteria-editor>.control-row .compact-field:has(#criterion-value){min-width:160px}
@@ -394,9 +395,10 @@ pre{padding:17px;white-space:pre-wrap;overflow-wrap:anywhere;background:#162e3b;
 .compact-status h2{font-size:16px;margin:0}
 .compact-status .muted{margin:0}
 .compact-status .problem{flex-basis:100%}
-.rule-accordion-body>.control-row>.compact-field{flex:0 1 auto}
-.rule-accordion-body>.control-row>.compact-field:first-child{flex:1 1 250px}
-.rule-accordion-body>.control-row>.compact-field:nth-child(2){flex:1 1 190px}
+.rule-accordion-body>.control-row>.compact-field{flex:0 1 auto;min-width:0}
+.rule-accordion-body>.control-row>.compact-field:first-child{flex:0 1 300px}
+.rule-accordion-body>.control-row>.compact-field:nth-child(2){flex:0 1 220px}
+.rule-accordion-body>.control-row>.compact-field>input,.rule-accordion-body>.control-row>.compact-field>select{width:100%;min-width:0;max-width:100%}
 @media(max-width:620px){.compact-status{align-items:flex-start;flex-direction:column}}
 
 /* The expanded rule settings row fills the card, avoiding orphaned Mode controls. */
@@ -464,4 +466,13 @@ pre{padding:17px;white-space:pre-wrap;overflow-wrap:anywhere;background:#162e3b;
  .mapping-table td select,.mapping-table td input{width:100%;min-width:0;max-width:none}
  .mapping-preview-label{display:inline}
  .mapping-table+.row{margin-top:10px}
+}
+
+/* Keep related settings adjacent and retain readable mechanism names. */
+@media(max-width:620px){
+ .new-rule-form .compact-field:has(#new-rule-engine),.new-rule-form .compact-field:has(#new-rule-mechanism){flex:0 1 auto;width:100%;min-width:0}
+ .rule-accordion-body>.control-row>.compact-field:nth-child(-n+2){flex:1 1 100%;width:100%}
+ .rule-accordion-body>.control-row>.compact-field:nth-child(n+3){flex:0 1 100px;width:auto}
+ .table-scroll th{overflow-wrap:normal;word-break:normal}
+ .capacity-summary th,.capacity-summary td{padding:8px 6px}
 }
