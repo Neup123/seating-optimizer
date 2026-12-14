@@ -10,8 +10,8 @@ Keep an original copy of the registration CSV/XLSX outside the browser. Each row
 
 1. Open **Guest import**; choose a CSV/XLSX file. Review the preview's detected source column mappings and sample values.
 2. Correct mappings for the registered name, party size, optional group name/ID and free-form attributes. Keep stable IDs where the source supports them; do not confuse ID with the visible name.
-3. Run the import. If row errors appear, correct the source or mappings and re-import; successful imports include the validated guest list.
-4. Inspect totals and party names before adding rules.
+3. Choose **Import guests**. If row errors appear, correct the source or mappings and try again. A replacement draft does not change the current accepted guests or seating until the import succeeds. Choose **Discard draft** to keep the current list and abandon the replacement.
+4. Inspect totals and party names before adding rules. Imported mappings are read-only after raw source bytes are discarded; choose the spreadsheet again to remap, including after reload.
 
 ## 2. Venue map
 
@@ -33,7 +33,7 @@ Keep an original copy of the registration CSV/XLSX outside the browser. Each row
 
 ## 4. Optimize and inspect
 
-1. Open **Seating plan** and run the solve. Submit guests, venue, current rule instances and the configured time limit.
+1. Open **Seating plan** and run the solve. Submit guests, venue, current rule instances and the configured time limit. If inputs change before the solve returns, its obsolete result is discarded; optimize again.
 2. Read the status carefully: **OPTIMAL** proves the best result for the modeled objective; **FEASIBLE** satisfies hard rules but may improve with longer search; **INFEASIBLE** means no solution under the present hard constraints; **UNKNOWN** did not confirm a solution within the limit; **needs_review** requires an operator decision about pending families.
 3. Inspect the table view and floor view; use search, floor filters and selection checkboxes. Selecting a person is different from selecting their whole party.
 4. Review the reasons and compromise information before printing. A rule can change the assignment and the resulting score.
