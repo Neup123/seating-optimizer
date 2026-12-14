@@ -73,6 +73,13 @@ test.describe("@quick UX regression", () => {
 
     await navigate(page, "rules");
     await page.locator("#new-rule-engine").selectOption("venue");
+    await page.locator("#new-rule-mechanism").selectOption("placement_by_criterion");
+    const measure = await page.locator("#new-rule-mechanism").evaluate(select => {
+      const style = getComputedStyle(select), canvas = document.createElement("canvas");
+      const ctx = canvas.getContext("2d"); ctx.font = style.font;
+      return {text: ctx.measureText(select.selectedOptions[0].textContent).width, width: select.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - 24};
+    });
+    expect(measure.text, "selected rule mechanism label should fit").toBeLessThanOrEqual(measure.width);
     await page.locator("#new-rule-mechanism").selectOption("holes_term");
     await page.locator("#add-rule").click();
     await expect(page.locator(".rule-accordion")).toHaveCount(1);
@@ -193,6 +200,10 @@ test.describe("@quick UX regression", () => {
     await page.locator("#new-rule-mechanism").selectOption("holes_term");
     await page.locator("#add-rule").click();
     await expect(page.locator(".rule-accordion-body")).toHaveCount(1);
+    const settings = page.locator(".rule-accordion-body > .control-row").first();
+    const mode = await settings.locator("select").nth(0).boundingBox();
+    const effect = await settings.locator("select").nth(1).boundingBox();
+    expect(Math.abs(mode.y - effect.y), "related mobile rule settings should share a row").toBeLessThanOrEqual(1);
     await assertFits(page, "mobile expanded rule");
     await page.screenshot({path: info.outputPath("quick-mobile-rule.png")});
     // Native keyboard focus must stay inside the screen and reach its controls.
