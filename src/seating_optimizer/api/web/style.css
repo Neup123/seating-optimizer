@@ -476,3 +476,5 @@ pre{padding:17px;white-space:pre-wrap;overflow-wrap:anywhere;background:#162e3b;
  .table-scroll th{overflow-wrap:normal;word-break:normal}
  .capacity-summary th,.capacity-summary td{padding:8px 6px}
 }
+
+.session-controls{margin-bottom:10px}
