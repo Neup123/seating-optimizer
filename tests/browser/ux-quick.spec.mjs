@@ -1,0 +1,140 @@
+import { test, expect } from "@playwright/test";
+
+// Small, real-API operator journeys. No production data, no fixed sleeps,
+// no mocked solver and no large performance fixture. Run with npm run test:quick.
+test.describe("@quick UX regression", () => {
+  test.setTimeout(45000);
+  test.use({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+
+  async function navigate(page, screen) {
+    const nav = page.locator("#nav-" + screen);
+    await nav.click();
+    await expect(nav).toHaveAttribute("aria-current", "page");
+    await expect(page.locator("main h1")).toBeVisible();
+  }
+
+  async function assertFits(page, screen) {
+    const dimensions = await page.evaluate(() => ({
+      width: document.documentElement.scrollWidth,
+      viewport: window.innerWidth,
+    }));
+    expect(dimensions.width, screen + " page overflow").toBeLessThanOrEqual(dimensions.viewport + 1);
+  }
+
+  async function addTable(page, id, capacity) {
+    await page.locator("#new-table-id").fill(id);
+    await page.locator("#new-table-capacity").fill(String(capacity));
+    await page.locator("#add-table").click();
+    await expect(page.locator("#table-" + id + "-capacity")).toHaveValue(String(capacity));
+  }
+
+  test("small real event: import, venue, rules, solve, views, export and reload", async ({ page }, info) => {
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.goto("/");
+    await navigate(page, "import");
+    await page.locator("#guest-file").setInputFiles({
+      name: "ux-regression.csv", mimeType: "text/csv",
+      buffer: Buffer.from("Guest Name,Party Size,Language\nFamily Alpha,2,English\nFamily Beta,2,Greek\n"),
+    });
+    await expect(page.locator("#map-guest-name")).toHaveValue("name");
+    await expect(page.locator("#map-party-size")).toHaveValue("size");
+    await expect(page.locator("#map-language")).toHaveValue("attribute.language");
+    await page.screenshot({path: info.outputPath("quick-import-mapping.png")});
+    await page.locator("#import-guests").click();
+    await expect(page.locator("#notice")).toContainText("Imported 4 guests");
+
+    await navigate(page, "map");
+    await page.locator('#floor-form input[name="name"]').fill("Regression hall");
+    await page.locator("#add-floor").click();
+    await addTable(page, "T1", 2);
+    await addTable(page, "T2", 4);
+    await page.locator("#table-T2-capacity").fill("3");
+    await page.locator("#table-T2-capacity").blur();
+    await expect(page.locator('form[data-table-id="T2"] .save-state')).toContainText(/Saved locally|Server validated/);
+    await page.screenshot({path: info.outputPath("quick-venue.png")});
+
+    await navigate(page, "rules");
+    await page.locator("#new-rule-engine").selectOption("venue");
+    await page.locator("#new-rule-mechanism").selectOption("holes_term");
+    await page.locator("#add-rule").click();
+    await expect(page.locator(".rule-accordion")).toHaveCount(1);
+    await expect(page.locator(".rule-accordion-body")).toHaveCount(1);
+    await page.screenshot({path: info.outputPath("quick-rule.png")});
+
+    await navigate(page, "plan");
+    const solveResponse = page.waitForResponse(r => r.url().endsWith("/v2/solve") && r.request().method() === "POST");
+    await page.locator("#solve-plan").click();
+    const response = await solveResponse;
+    expect(response.ok()).toBe(true);
+    const plan = await response.json();
+    expect(["optimal", "feasible"]).toContain(plan.status);
+    const guests = plan.assignments.flatMap(assignment => assignment.guest_ids);
+    expect(guests).toHaveLength(4);
+    expect(new Set(guests).size).toBe(4);
+    expect(plan.tables.every(table => table.occupied <= table.capacity)).toBe(true);
+    expect(response.request().postDataJSON().tables.find(table => table.id === "T2").capacity).toBe(3);
+    await expect(page.locator(".working-table-section").first()).toBeVisible();
+    await page.screenshot({path: info.outputPath("quick-plan.png")});
+    await page.locator(".plan-check input").first().check();
+    await expect(page.locator("#plan-selection")).toContainText("people");
+    await page.locator("#clear-plan-selection").click();
+    await page.locator("#view-people").click();
+    await page.locator("#plan-search").fill("Family Alpha");
+    await expect(page.locator(".plan-entry")).toHaveCount(1);
+    await page.locator("#plan-search").fill("");
+    await page.locator("#view-floor").click();
+    await expect(page.locator("#working-floor-svg")).toBeVisible();
+    await page.locator("#view-print").click();
+    await page.locator("#print-format").selectOption("people");
+    await expect(page.locator("#list-preview")).toHaveAttribute("srcdoc", /Family Alpha/);
+    const download = page.waitForEvent("download");
+    await page.locator("#download-json").click();
+    expect((await download).suggestedFilename()).toBe("seating-plan.json");
+    await page.reload();
+    await expect(page.locator(".pill").first()).toContainText("4 guests");
+    await expect(page.locator(".pill").nth(1)).toContainText("2 tables");
+    await navigate(page, "map");
+    await expect(page.locator("#table-T2-capacity")).toHaveValue("3");
+    await navigate(page, "rules");
+    await expect(page.locator(".rule-accordion")).toHaveCount(1);
+    expect(errors).toEqual([]);
+  });
+
+  test("responsive empty and configured screens stay navigable; active state and focus are visible", async ({ page }, info) => {
+    await page.setViewportSize({width: 390, height: 844});
+    await page.goto("/");
+    for (const screen of ["import", "map", "rules", "plan"]) {
+      await navigate(page, screen);
+      await assertFits(page, screen);
+      await expect(page.locator(".nav [aria-current=page]")).toHaveCount(1);
+    }
+    await navigate(page, "map");
+    await page.locator('#floor-form input[name="name"]').fill("Mobile hall");
+    await page.locator("#add-floor").click();
+    await expect(page.locator("#venue-mobile-map")).toHaveAttribute("aria-pressed", "true");
+    await page.locator("#venue-mobile-tables").click();
+    await addTable(page, "M1", 4);
+    await expect(page.locator(".venue-table-settings")).toBeVisible();
+    await assertFits(page, "mobile table editor");
+    await page.screenshot({path: info.outputPath("quick-mobile-tables.png")});
+    await page.locator("#venue-mobile-map").click();
+    await expect(page.locator("#map-editor-svg")).toBeVisible();
+    await expect(page.locator(".venue-table-settings")).toBeHidden();
+    await assertFits(page, "mobile map");
+    await navigate(page, "rules");
+    await page.locator("#new-rule-engine").selectOption("venue");
+    await page.locator("#new-rule-mechanism").selectOption("holes_term");
+    await page.locator("#add-rule").click();
+    await expect(page.locator(".rule-accordion-body")).toHaveCount(1);
+    await assertFits(page, "mobile expanded rule");
+    await page.screenshot({path: info.outputPath("quick-mobile-rule.png")});
+    // Native keyboard focus must stay inside the screen and reach its controls.
+    await page.locator("#new-rule-engine").focus();
+    await expect(page.locator("#new-rule-engine")).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(page.locator("#new-rule-mechanism")).toBeFocused();
+    await page.setViewportSize({width: 768, height: 1024});
+    await assertFits(page, "tablet expanded rule");
+  });
+});
