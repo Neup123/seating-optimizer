@@ -40,7 +40,24 @@ test.describe("@quick UX regression", () => {
     await expect(page.locator("#map-guest-name")).toHaveValue("name");
     await expect(page.locator("#map-party-size")).toHaveValue("size");
     await expect(page.locator("#map-language")).toHaveValue("attribute.language");
+    await expect(page.locator("#guest-file-trigger")).toContainText("Choose guest list");
+    await expect(page.locator("#import-guests")).toContainText("Import guests");
+    await expect(page.locator("#map-guest-name")).toHaveAccessibleName("Mapping for Guest Name");
+    expect(await page.locator(".mapping-table").evaluate(table =>
+      Boolean(table.compareDocumentPosition(document.querySelector(".privacy-controls")) & Node.DOCUMENT_POSITION_FOLLOWING)
+    )).toBe(true);
     await page.screenshot({path: info.outputPath("quick-import-mapping.png")});
+    await page.setViewportSize({width: 390, height: 844});
+    const mapping = page.locator(".mapping-table");
+    const mappingSize = await mapping.evaluate(table => ({scroll: table.scrollWidth, client: table.clientWidth}));
+    expect(mappingSize.scroll, "mobile mapping should not need horizontal scrolling").toBeLessThanOrEqual(mappingSize.client + 1);
+    for (const select of await mapping.locator("select").all()) {
+      const box = await select.boundingBox();
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(391);
+    }
+    await page.screenshot({path: info.outputPath("quick-mobile-import-mapping.png"), fullPage:true});
+    await page.setViewportSize({width: 1440, height: 900});
     await page.locator("#import-guests").click();
     await expect(page.locator("#notice")).toContainText("Imported 4 guests");
 
