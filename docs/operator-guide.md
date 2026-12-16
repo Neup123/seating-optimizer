@@ -17,7 +17,7 @@ Keep an original copy of the registration CSV/XLSX outside the browser. Each row
 
 1. Open **Venue map**; create named floors with canvas dimensions, or import a saved JSON/SVG geometry.
 2. Add numbered tables to each floor. Give each its own capacity; the capacity is the maximum chairs, not an average size.
-3. Adjust table positions by dragging or by exact X/Y/width/height fields. In the current editor, changed values can be saved on field change; confirm the save notice.
+3. Drag tables directly; use the corner handle to resize, or the exact X/Y/width/height fields. Double-click (double-tap on touch) a table name or ID to rename its visible label on the map. Add dashed line markings for room features. See the [venue editor guide](venue-editor.md) for all controls and limitations.
 4. Add table properties only when relevant to a rule. A table property or small-group priority marker does not itself grant a score unless the corresponding consideration is active.
 5. Validate the complete layout. If geometry fails, repair the referenced table; do not proceed on an invalid map.
 6. Export a standalone layout/configuration JSON as a reusable backup rather than relying only on local browser storage.
