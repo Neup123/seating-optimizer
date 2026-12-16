@@ -1,6 +1,6 @@
 /* Phase 3: an API-driven visual client, with no seating or rule evaluation. */
 import { renderPlanWorkspace } from "./plan-workspace.js";
-import { tableFitsRoom } from "./room-outline.js";
+import { tableFitsRoom, appendRoomMarkers } from "./room-outline.js";
 import { renderGenericRules, tablePropertyVocabulary, displayRuleName, describeRuleEffect } from "./v2-rules.js";
 const SVG_NS = "http://www.w3.org/2000/svg";
 const SCREENS = [["import", "Guest import"], ["rules", "Rules"], ["map", "Venue map"], ["plan", "Seating plan"]];
@@ -334,7 +334,7 @@ export function createApp(root, api = createGateway()) {
       importFile: null, preview: null, mapping: {}, importResult: null, guests: [],
       catalog: [], ruleEngine: "intra", ruleMechanism: "split_term", ruleQuery: "", expandedRuleId: null, rules: [], nextRule: 1,
       zones: [], tables: [], layout: { floors: [] }, focusedFloor: "",
-      sessionId: "session-" + Date.now().toString(36), seconds: 5, reviewListMode:"table", advancedSolver: false, solving: false, plan: null, lastGoodPlan: null, planStale: false, pendingNewSession: false, restoredAfterFailure: false, mobileVenuePane: "map", editingRoomOutline: false, roomDraft: null, pendingTableRename: {}, cardsPerPage: 1, includeReasons: false, listFields: [],
+      sessionId: "session-" + Date.now().toString(36), seconds: 5, reviewListMode:"table", advancedSolver: false, solving: false, plan: null, lastGoodPlan: null, planStale: false, pendingNewSession: false, restoredAfterFailure: false, mobileVenuePane: "map", editingRoomOutline: false, roomDraft: null, markerDraft: null, pendingTableRename: {}, cardsPerPage: 1, includeReasons: false, listFields: [],
        selectedPlanItem: null, expandedPartyKey: null, workspaceQuery: "", workspaceFloor: "",
        workspaceSort: "table", focusedTableId: "", printFormat: "groups-table",
        manualInstructions: [], nextManualId: 1, overflowChoice: "", pendingUnseatGroupId: null, reassignMode: null,
@@ -443,6 +443,7 @@ export function createApp(root, api = createGateway()) {
     state.layout = copy.layout;
     state.editingRoomOutline = false;
     state.roomDraft = null;
+    state.markerDraft = null;
     state.pendingTableRename = {};
     syncDrawingMetadata(state.tables, state.layout);
     state.rules = copy.rules;
@@ -865,6 +866,7 @@ export function createApp(root, api = createGateway()) {
     for (const file of files) encoded.push({ filename: file.name, content_base64: await encodeFile(file) });
     const imported = await api.post("/v1/layouts/import", { files: encoded });
     state.layout = imported;
+    state.editingRoomOutline = false; state.roomDraft = null; state.markerDraft = null;
     for (const floor of imported.floors) {
       if (!state.zones.some(z => z.id === floor.zone_id))
         state.zones.push({ id: floor.zone_id, name: floor.zone_id });
@@ -925,6 +927,16 @@ export function createApp(root, api = createGateway()) {
     newTag.addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();add.click();}});
     block.append(hidden,list,row(newTag,add));
     return block;
+  }
+
+  function validateVenueCandidate(layout, tables = state.tables) {
+    // When importing a drawing, chair counts may still be unconfigured.
+    // Validate geometry without table metadata until all counts are known.
+    const complete = tables.every(t => Number.isInteger(Number(t.capacity)) && Number(t.capacity) > 0);
+    return api.post("/v1/layouts/import", {
+      files: [{filename: "layout.json", content_base64: encodeText(JSON.stringify(layout))}],
+      ...(complete ? {zones: state.zones, tables} : {})
+    });
   }
 
   function renderMap() {
@@ -1087,6 +1099,7 @@ export function createApp(root, api = createGateway()) {
       state.zones.push({ id, name: inputs.name.value.trim() || id });
       state.layout.floors.push({ zone_id: id, width, height, tables: [] });
       state.focusedFloor = id;
+      state.editingRoomOutline=false; state.roomDraft=null; state.markerDraft=null;
       invalidate(); announce("Floor " + id + " added.");
     });
     floorForm.append(addFloor); area.append(floorForm);
@@ -1104,6 +1117,7 @@ export function createApp(root, api = createGateway()) {
         state.focusedFloor = value;
         state.editingRoomOutline = false;
         state.roomDraft = null;
+        state.markerDraft = null;
         render();
       }, { id: "floor-select" }));
 
@@ -1124,17 +1138,43 @@ export function createApp(root, api = createGateway()) {
         floor.zone_id === layout.zone_id ? {...floor, room_outline: outline} : floor)};
       // The same backend schema checks polygons, walls and whole table footprints
       // for API imports, saved templates, and direct UI edits.
-      await api.post("/v1/layouts/import", {
-        files: [{filename:"layout.json", content_base64:encodeText(JSON.stringify(candidate))}],
-        zones:state.zones, tables:state.tables
-      });
+      await validateVenueCandidate(candidate);
       layout.room_outline = outline;
       state.editingRoomOutline = false;
       state.roomDraft = null;
       invalidate();
       announce(outline ? "Room outline validated and saved." : "Rectangular room restored.");
     };
-    if (state.editingRoomOutline) {
+    const saveMarkers = async markers => {
+      const candidate = {floors: state.layout.floors.map(floor =>
+        floor.zone_id === layout.zone_id ? {...floor, room_markers: markers} : floor)};
+      await validateVenueCandidate(candidate);
+      layout.room_markers = markers;
+      state.markerDraft = null;
+      invalidate();
+      announce("Room markings saved.");
+    };
+    if (state.markerDraft !== null) {
+      const points = state.markerDraft;
+      const coords = element("div", "marker-coordinates");
+      const fields = ["Start X", "Start Y", "End X", "End Y"].map((label, index) => {
+        const field = textField(label, points[Math.floor(index/2)]?.[index%2] ?? "", () => {}, {
+          id: "marker-coordinate-" + index, type: "number", min: 0, step: "any"
+        });
+        coords.append(field);
+        return field.querySelector("input");
+      });
+      roomTools.append(element("span", "muted", "Click two endpoints, or enter coordinates."),
+        coords,
+        action("Save line", () => attempt(async () => {
+          if (fields.some(field => !field.value.trim())) throw Error("Set both line endpoints.");
+          const values = fields.map(field => Number(field.value));
+          if (!values.every(Number.isFinite)) throw Error("Enter finite coordinates.");
+          state.markerDraft = [values.slice(0,2), values.slice(2)];
+          await saveMarkers([...(layout.room_markers || []), state.markerDraft]);
+        }), "primary small", "save-room-marker"),
+        action("Cancel", () => { state.markerDraft=null; render(); }, "quiet small", "cancel-room-marker"));
+    } else if (state.editingRoomOutline) {
       roomTools.append(
         element("span", "muted", "Click room corners in order; at least three are required."),
         action("Undo corner", () => { state.roomDraft?.pop(); render(); },
@@ -1150,15 +1190,37 @@ export function createApp(root, api = createGateway()) {
     } else {
       roomTools.append(
         action("Draw room outline", () => {
-          state.editingRoomOutline=true;state.roomDraft=[];render();
+          state.editingRoomOutline=true;state.roomDraft=[];state.mobileVenuePane="map";render();
         }, "secondary small", "start-room-outline")
       );
       if (layout.room_outline) roomTools.append(
         action("Use rectangular floor", () => attempt(() => saveOutline(null)),
           "quiet small", "clear-room-outline")
       );
+      roomTools.append(action("Add dashed line", () => {
+        state.markerDraft=[]; state.mobileVenuePane="map"; render();
+      }, "secondary small", "start-room-marker"));
+      if (layout.room_markers?.length) {
+        const markers = element("details", "room-marker-list");
+        markers.append(element("summary", "", "Markings (" + layout.room_markers.length + ")"));
+        layout.room_markers.forEach(([[x1,y1],[x2,y2]], index) => {
+          const remove = action("×", () => attempt(() => saveMarkers(
+            layout.room_markers.filter((_, i) => i !== index))), "quiet small", "remove-room-marker-" + index);
+          remove.title = "Remove line " + (index + 1);
+          remove.setAttribute("aria-label", remove.title);
+          markers.append(row(element("span", "muted",
+            (index+1) + ". (" + x1 + ", " + y1 + ") → (" + x2 + ", " + y2 + ")"), remove));
+        });
+        roomTools.append(markers);
+      }
     }
     panel.append(roomTools);
+    if (!state.editingRoomOutline && state.markerDraft === null) {
+      const hint = element("p", "muted map-gesture-hint");
+      hint.append(element("span", "map-gesture-desktop", "Drag tables · Double-click a name or number to rename"),
+        element("span", "map-gesture-touch", "Drag tables · Double-tap a name or number to rename"));
+      panel.append(hint);
+    }
     const split = element("div", "map-layout");
     split.dataset.mobilePane = state.mobileVenuePane || "map";
     const canvas = element("div", "map-canvas");
@@ -1359,10 +1421,7 @@ export function createApp(root, api = createGateway()) {
         indicator.textContent="Validating changes…";
         indicator.classList.add("unsaved");
         try {
-          await api.post("/v1/layouts/import",{
-            files:[{filename:"layout.json",content_base64:encodeText(JSON.stringify(candidate))}],
-            zones:state.zones,tables:candidateTables
-          });
+          await validateVenueCandidate(candidate, candidateTables);
         } catch (error) {
           indicator.textContent="Not saved — "+friendlyApiError(error);
           indicator.classList.add("unsaved");
@@ -1422,8 +1481,17 @@ export function createApp(root, api = createGateway()) {
         svg.append(corner);
       }
     }
-    svg.addEventListener("click", event => {
-      if (!state.editingRoomOutline) return;
+    appendRoomMarkers(svg, floor.room_markers || []);
+    const markerDraft = state.markerDraft;
+    if (markerDraft?.length === 2) appendRoomMarkers(svg, [markerDraft]);
+    if (markerDraft?.length) for (const [x,y] of markerDraft) {
+      const dot = document.createElementNS(SVG_NS, "circle");
+      dot.setAttribute("cx", x); dot.setAttribute("cy", y);
+      dot.setAttribute("r", "4"); dot.setAttribute("class", "room-corner");
+      svg.append(dot);
+    }
+    const drawingRoom = () => state.editingRoomOutline || state.markerDraft !== null;
+    const localPoint = event => {
       // SVG viewBox can be letterboxed; its CSS bounding rect is not the
       // painted coordinate system. Convert actual pointer coordinates via CTM.
       // Listen on the SVG so table shapes and corner handles cannot swallow a
@@ -1437,28 +1505,47 @@ export function createApp(root, api = createGateway()) {
         point.x = event.clientX;
         point.y = event.clientY;
         const local = point.matrixTransform(matrix.inverse());
-        x = Math.round(local.x);
-        y = Math.round(local.y);
+        x = local.x;
+        y = local.y;
       } else {
         // DOM test runtimes do not implement SVG transforms; keep the
         // approximated coordinate mapping solely as a test/browser fallback.
         const bounds = svg.getBoundingClientRect();
         if (!bounds.width || !bounds.height) return;
-        x = Math.round((event.clientX - bounds.left) * floor.width / bounds.width);
-        y = Math.round((event.clientY - bounds.top) * floor.height / bounds.height);
+        x = (event.clientX - bounds.left) * floor.width / bounds.width;
+        y = (event.clientY - bounds.top) * floor.height / bounds.height;
       }
-      x = Math.max(0, Math.min(floor.width, x));
-      y = Math.max(0, Math.min(floor.height, y));
-      state.roomDraft.push([x, y]);
+      return [x,y];
+    };
+    svg.addEventListener("click", event => {
+      if (!drawingRoom() || working) return;
+      const point = localPoint(event);
+      if (!point) return;
+      const [x,y] = point.map((n,i) => Math.round(Math.max(0, Math.min(i ? floor.height : floor.width,n))));
+      if (state.markerDraft !== null) {
+        if (state.markerDraft.length === 2) state.markerDraft = [];
+        state.markerDraft.push([x,y]);
+      } else state.roomDraft.push([x,y]);
       render();
     });
+    let lastTap = null;
+    // Keep the SVG nodes alive on a simple selection, so a second click can
+    // target the very same label (native dblclick) and no draft is destroyed.
+    const selectTable = id => {
+      state.focusedTableId = id;
+      for (const group of svg.querySelectorAll(".map-group"))
+        group.dataset.focused = String(group.dataset.tableId === id);
+      for (const details of root.querySelectorAll(".table-row-details"))
+        details.open = details.querySelector(".table-editor")?.dataset.tableId === id;
+      saveSession();
+    };
     for (const drawing of floor.tables) {
       const g = document.createElementNS(SVG_NS, "g"); g.setAttribute("class", "map-group");
       g.setAttribute("tabindex","0");
       g.setAttribute("role","button");
-      g.setAttribute("aria-label","Move table "+
-        (state.tables.find(t => t.id === drawing.table_id)?.name || drawing.table_id) +
-        " using arrow keys");
+      const table = state.tables.find(t => t.id === drawing.table_id);
+      const tableName = table?.name || drawing.table_id;
+      g.setAttribute("aria-label","Table " + tableName + ". Enter to rename; arrow keys to move; Shift plus arrow to resize.");
       g.setAttribute("data-table-id", drawing.table_id);
       g.setAttribute("data-focused", String(state.focusedTableId === drawing.table_id));
       const shape = document.createElementNS(SVG_NS, drawing.shape === "rectangle" ? "rect" : "ellipse");
@@ -1480,12 +1567,20 @@ export function createApp(root, api = createGateway()) {
       label.setAttribute("fill", "#154b5a");
       label.setAttribute("font-size", "15");
       label.setAttribute("font-weight", "700");
-      label.textContent = state.tables.find(t => t.id === drawing.table_id)?.name || drawing.table_id;
+      label.textContent = tableName;
+      label.setAttribute("class","map-table-label");
+      const number = label.cloneNode(false);
+      number.setAttribute("font-size","11");
+      number.setAttribute("font-weight","500");
+      number.setAttribute("class","map-table-label map-table-number");
+      number.textContent = drawing.table_id;
+      if (tableName === drawing.table_id) number.setAttribute("display","none");
       const handle = document.createElementNS(SVG_NS, "rect");
       handle.setAttribute("width", "14");handle.setAttribute("height", "14");
       handle.setAttribute("class", "map-resize-handle");
       handle.setAttribute("data-resize", "true");
-      const paint = () => {
+      const paint = (position = drawing) => {
+        const drawing = position;
         if (drawing.shape === "rectangle") {
           for (const key of ["x","y","width","height"]) shape.setAttribute(key, String(drawing[key]));
         } else {
@@ -1495,89 +1590,170 @@ export function createApp(root, api = createGateway()) {
           shape.setAttribute("ry", String(drawing.height / 2));
         }
         label.setAttribute("x", String(drawing.x + drawing.width / 2));
-        label.setAttribute("y", String(drawing.y + drawing.height / 2));
+        label.setAttribute("y", String(drawing.y + drawing.height / 2 - (tableName !== drawing.table_id ? 6 : 0)));
+        number.setAttribute("x", String(drawing.x + drawing.width / 2));
+        number.setAttribute("y", String(drawing.y + drawing.height / 2 + 11));
         handle.setAttribute("x", String(drawing.x + drawing.width - 7));
         handle.setAttribute("y", String(drawing.y + drawing.height - 7));
       };
-      g.append(shape,label,handle); svg.append(g);paint();
-      const validatePosition = async () => {
-        if (!floor.room_outline) return;
-        const candidate = {floors: state.layout.floors.map(other => ({
-          ...other, tables: other.tables.map(item => item.table_id === drawing.table_id ?
-            {...drawing} : item)
-        }))};
-        await api.post("/v1/layouts/import", {
-          files:[{filename:"layout.json",content_base64:encodeText(JSON.stringify(candidate))}],
-          zones:state.zones,tables:state.tables
+      g.append(shape,label,number,handle); svg.append(g); paint();
+      const beginNameEdit = () => {
+        if (drawingRoom() || working || !table || !svg.isConnected) return;
+        const canvas = svg.parentElement;
+        if (canvas.querySelector(".map-inline-editor")) return;
+        selectTable(drawing.table_id);
+        const box = shape.getBoundingClientRect(), mapBox = canvas.getBoundingClientRect();
+        const form = element("form", "map-inline-editor");
+        form.style.left = Math.max(0, Math.min(mapBox.width - 4,
+          box.left + box.width/2 - mapBox.left)) + "px";
+        form.style.top = (box.top + box.height/2 - mapBox.top) + "px";
+        const input = document.createElement("input");
+        input.id = "map-table-name";
+        input.setAttribute("aria-label", "Table name");
+        input.value = tableName;
+        const save = element("button", "primary small", "✓");
+        save.type="submit"; save.title="Save table name"; save.setAttribute("aria-label",save.title);
+        const cancel = action("×", () => close(false), "quiet small");
+        cancel.title="Cancel table name edit"; cancel.setAttribute("aria-label",cancel.title);
+        form.append(input, save, cancel);
+        canvas.append(form);
+        // Keep the input on the canvas even for a table at its very edge.
+        const width = form.offsetWidth;
+        form.style.left = Math.max(4, Math.min(mapBox.width-width-4,
+          box.left+box.width/2-mapBox.left-width/2))+"px";
+        form.style.top = Math.max(form.offsetHeight/2+4, Math.min(mapBox.height-form.offsetHeight/2-4,
+          box.top+box.height/2-mapBox.top))+"px";
+        let closed = false;
+        function close(commit) {
+          if (closed) return;
+          closed = true;
+          const name = input.value.trim() || drawing.table_id;
+          form.remove();
+          if (!commit || name === tableName) { g.focus(); return; }
+          void attempt(async () => {
+            const nextTables = state.tables.map(t => t.id === table.id ? {...t,name} : t);
+            await validateVenueCandidate(state.layout, nextTables);
+            table.name = name;
+            invalidate();
+            announce("Saved table name " + name + ".");
+            [...root.querySelectorAll("#map-editor-svg .map-group")]
+              .find(item => item.dataset.tableId === drawing.table_id)?.focus({preventScroll:true});
+          });
+        }
+        form.addEventListener("submit", event => { event.preventDefault(); close(true); });
+        form.addEventListener("keydown", event => {
+          if (event.key === "Escape") { event.preventDefault(); close(false); }
         });
+        form.addEventListener("focusout", event => {
+          if (!form.contains(event.relatedTarget)) close(true);
+        });
+        input.focus(); input.select();
       };
-      const committed = () => {
-        delete state.validatedTables[drawing.table_id];
-        state.focusedTableId = drawing.table_id;
-        invalidate();render();
-        const active = root.querySelector('#map-editor-svg [data-table-id="'+drawing.table_id+'"]');
-        active?.focus();
+      g.addEventListener("dblclick", event => {
+        if (event.target.classList.contains("map-table-label")) {
+          event.preventDefault(); beginNameEdit();
+        }
+      });
+      const commitPosition = proposed => {
+        if (working) { paint(); return; }
+        void attempt(async () => {
+          const candidate = {floors: state.layout.floors.map(other => ({
+            ...other, tables: other.tables.map(item => item.table_id === drawing.table_id ? proposed : item)
+          }))};
+          try { await validateVenueCandidate(candidate); }
+          catch (error) { if (svg.isConnected) paint(); throw error; }
+          Object.assign(drawing,proposed);
+          delete state.validatedTables[drawing.table_id];
+          state.focusedTableId = drawing.table_id;
+          invalidate(); render();
+          [...root.querySelectorAll("#map-editor-svg .map-group")]
+            .find(item => item.dataset.tableId === drawing.table_id)?.focus({preventScroll:true});
+        });
       };
       g.addEventListener("keydown", event => {
+        if (drawingRoom() || working) return;
+        if (event.key === "Enter" || event.key === "F2") {
+          event.preventDefault(); beginNameEdit(); return;
+        }
         const delta = {ArrowLeft:[-5,0],ArrowRight:[5,0],ArrowUp:[0,-5],ArrowDown:[0,5]}[event.key];
-        if (!delta || state.editingRoomOutline) return;
+        if (!delta) return;
         event.preventDefault();
-        const before = {...drawing};
+        const proposed = {...drawing};
         if (event.shiftKey) {
-          drawing.width=Math.max(20,Math.min(floor.width-drawing.x,drawing.width+delta[0]));
-          drawing.height=Math.max(20,Math.min(floor.height-drawing.y,drawing.height+delta[1]));
+          proposed.width=Math.min(floor.width-drawing.x,Math.max(20,drawing.width+delta[0]));
+          proposed.height=Math.min(floor.height-drawing.y,Math.max(20,drawing.height+delta[1]));
           if (drawing.shape==="circle") {
-            const diameter=Math.min(drawing.width,drawing.height);
-            drawing.width=diameter;drawing.height=diameter;
+            const diameter=Math.min(proposed.width,proposed.height);
+            proposed.width=diameter; proposed.height=diameter;
           }
         } else {
-          drawing.x=Math.max(0,Math.min(floor.width-drawing.width,drawing.x+delta[0]));
-          drawing.y=Math.max(0,Math.min(floor.height-drawing.height,drawing.y+delta[1]));
+          proposed.x=Math.max(0,Math.min(floor.width-drawing.width,drawing.x+delta[0]));
+          proposed.y=Math.max(0,Math.min(floor.height-drawing.height,drawing.y+delta[1]));
         }
-        if (floor.room_outline) void attempt(async()=>{
-          try { await validatePosition(); }
-          catch(error){Object.assign(drawing,before);throw error;}
-          committed();
-        });
-        else committed();
+        commitPosition(proposed);
       });
+      // Chromium may treat SVG child touch-action as the root SVG's pan-y.
+      // Cancel native scrolling only on a table, not across the whole canvas.
+      // Pointer events still drive the shared move/resize and double-tap path.
+      g.addEventListener("touchstart", event => {
+        if (!drawingRoom() && event.touches.length === 1) event.preventDefault();
+      }, {passive:false});
       g.addEventListener("pointerdown", event => {
-        if (state.editingRoomOutline) return;
-        event.preventDefault();
-        const rect = svg.getBoundingClientRect();
-        if (!rect.width || !rect.height) return;
-        const startX = event.clientX, startY = event.clientY;
+        if (drawingRoom() || working || !event.isPrimary || event.button !== 0) return;
+        const origin = localPoint(event);
+        if (!origin) return;
+        const startX = event.clientX, startY = event.clientY, pointerId = event.pointerId;
         const before = {...drawing};
         const resizing = event.target.getAttribute("data-resize")==="true";
-        let changed=false;
+        const labelTarget = event.target.classList.contains("map-table-label");
+        let preview = null;
         function move(e) {
-          const dx=(e.clientX-startX)*floor.width/rect.width;
-          const dy=(e.clientY-startY)*floor.height/rect.height;
+          if (e.pointerId !== pointerId) return;
+          // Tiny pointer jitter is a tap/click, never a drag.
+          if (!preview && Math.hypot(e.clientX-startX,e.clientY-startY)<5) return;
+          const local=localPoint(e);
+          if (!local) return;
+          lastTap=null;
+          const [dx,dy]=local.map((value,i)=>value-origin[i]);
+          preview={...before};
           if (resizing) {
-            drawing.width=Math.max(20,Math.min(floor.width-before.x,Math.round(before.width+dx)));
-            drawing.height=Math.max(20,Math.min(floor.height-before.y,Math.round(before.height+dy)));
+            preview.width=Math.min(floor.width-before.x,Math.max(20,Math.round(before.width+dx)));
+            preview.height=Math.min(floor.height-before.y,Math.max(20,Math.round(before.height+dy)));
             if (drawing.shape==="circle") {
-              const diameter=Math.min(drawing.width,drawing.height);
-              drawing.width=diameter;drawing.height=diameter;
+              const diameter=Math.min(preview.width,preview.height);
+              preview.width=diameter; preview.height=diameter;
             }
           } else {
-            drawing.x=Math.round(Math.max(0,Math.min(floor.width-drawing.width,before.x+dx)));
-            drawing.y=Math.round(Math.max(0,Math.min(floor.height-drawing.height,before.y+dy)));
+            preview.x=Math.max(0,Math.min(floor.width-before.width,Math.round(before.x+dx)));
+            preview.y=Math.max(0,Math.min(floor.height-before.height,Math.round(before.y+dy)));
           }
-          changed=true;paint();
+          paint(preview);
         }
-        function stop() {
+        function cleanup() {
           document.removeEventListener("pointermove",move);
           document.removeEventListener("pointerup",stop);
-          if (!changed){state.focusedTableId=drawing.table_id;render();return;}
-          void attempt(async()=>{
-            try{await validatePosition();}
-            catch(error){Object.assign(drawing,before);paint();throw error;}
-            committed();
-          });
+          document.removeEventListener("pointercancel",cancel);
+        }
+        function cancel(e) {
+          if (e.pointerId !== pointerId) return;
+          cleanup(); paint(); lastTap=null;
+        }
+        function stop(e) {
+          if (e.pointerId !== pointerId) return;
+          cleanup();
+          if (!svg.isConnected) return;
+          if (preview) { commitPosition(preview); return; }
+          selectTable(drawing.table_id);
+          if (e.pointerType === "touch" && labelTarget) {
+            const now=Date.now();
+            if (lastTap?.id === drawing.table_id && now-lastTap.time < 450) {
+              lastTap=null; beginNameEdit();
+            } else lastTap={id:drawing.table_id,time:now};
+          }
         }
         document.addEventListener("pointermove",move);
         document.addEventListener("pointerup",stop);
+        document.addEventListener("pointercancel",cancel);
       });
     }
     return svg;

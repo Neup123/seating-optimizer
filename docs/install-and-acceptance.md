@@ -57,6 +57,7 @@ For release acceptance, record these results:
 - [ ] Node/jsdom UI tests pass. The current JavaScript dependency lockfile is not yet enforced (issue #98).
 - [ ] Playwright tests pass against live FastAPI and actual Chromium, including import, venue/rules and plan/print workflow.
 - [ ] Manually test an event-sized **synthetic** guest list: import and correct mappings, create/validate venue geometry, add/change rule instances, solve, inspect infeasible and feasible messages, review a pending family, reassign, print, reload and restore session.
+- [ ] Run the [venue editor acceptance](venue-editor.md): direct desktop/touch drag, inline label and ID double-click, Escape cancel, dashed-line persistence/removal, and room validation. The browser test produces desktop/mobile screenshots in test-results.
 - [ ] Confirm that no raw internal IDs replace operator-facing labels in the important screens.
 - [ ] Test the user interface with a keyboard and at narrow viewport width; ongoing gaps are documented in #91–#96.
 - [ ] Confirm `/v2/solve` does not expose authentication-free access outside the trusted local host.

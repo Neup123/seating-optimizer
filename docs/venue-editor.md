@@ -4,13 +4,13 @@
 
 Open **Venue map**, create or select the floor, and click **Add table to floor**. The form starts with a proposed unused ID (editable) and ten chairs; the shape and scoring preferences are under **Shape and preferences**. New tables are assigned a non-overlapping location automatically, including within an optional room polygon. If no free position can fit their full footprint, adjust the layout rather than allowing an overlapping/out-of-room table.
 
-The table list is compact and searchable. Click a row to expand its editor. **Table name** is a human-facing label shown in the map and table list. Editing this name never changes the stable Table ID used by pins, rules, manual instructions, imports, and exports.
+The table list is compact and searchable. Click a row to expand its editor. **Table name** is a human-facing label shown in the map and table list. Double-click the name or the smaller ID on the map (double-tap on touch), or focus the table then press Enter/F2. Type into the on-map field; Enter, ✓ or leaving the editor saves, Escape or × cancels. An empty name restores the default ID label. Editing this name never changes the stable Table ID used by pins, rules, manual instructions, imports, and exports.
 
 An advanced **Change table ID** action is also available when the actual identifier must change. It is deliberately an explicit transaction, not a background autosave: the server validates a candidate configuration before any change is committed. All schema-defined table references (locked assignments, table-tier preferences, legacy pin rules, manual place IDs and guest-table mappings) are rewritten to the new ID together with the drawing and table object. If validation fails, the old ID and references remain intact. Saved independent venue templates are snapshots and are not silently overwritten by renaming an active session.
 
 ## Move or resize a table
 
-Drag a drawn table to move it. Drag the small corner square to resize. Keyboard: focus the table in the map; arrow keys move it by 5 canvas units, Shift+Arrow adjusts width or height by 5. Circles retain equal width and height. Changes update the saved layout and invalidate a previously solved seating result, which remains available separately as a clearly outdated, read-only preview. Where the floor has an irregular outline, the server validates the move/resize against the entire table footprint before accepting it; on failure the drawing reverts and an error is displayed.
+Drag a drawn table directly to move it; there is no move-mode switch. Touch dragging works on the table itself, while the blank canvas allows vertical page scrolling. A tiny pointer movement counts as selection, not dragging. Drag the small corner square to resize. Keyboard: focus the table in the map; arrow keys move it by 5 canvas units, Shift+Arrow adjusts width or height by 5. Circles retain equal width and height. Changes update the saved layout and invalidate a previously solved seating result, which remains available separately as a clearly outdated, read-only preview. The server validates bounds and any irregular outline against the entire table footprint before accepting a move/resize; on failure the drawing reverts and an error is displayed.
 
 The numeric position and size fields remain available in the selected table editor; edits there are autosaved after backend validation. The browser never silently accepts a drawing that the server rejects.
 
@@ -22,8 +22,19 @@ Outlines must be inside the floor canvas, contain between 3 and 100 corners, enc
 
 Click **Use rectangular floor** to remove the optional outline only after server validation. Saved configurations and JSON exports retain a validated outline.
 
+## Room markings
+
+Click **Add dashed line**, choose two endpoints on the map (or type their coordinates), then **Save line**. Use **Markings** to remove a specific line. These thin dashed lines are for visual references such as a step, threshold, divider or obstruction; they do not prevent tables crossing them or affect the solver. They are stored per floor in optional JSON `room_markers` (maximum 100 segments); the backend rejects coincident, nonfinite or out-of-canvas endpoints. They survive browser reloads and JSON templates, and appear on the working seating map and floor PDF/SVG. Legacy layouts without markings remain valid. No additional CAD tools or obstacle restrictions were added.
+
+## Interaction transitions
+
+- Idle → pointer pressed → select on release with under-5px motion, or preview after the drag threshold → validate candidate on release → commit/render if valid, otherwise restore original geometry. Pointer cancellation discards the preview. Only the validated commit writes the drawing.
+- Idle → inline name edit by double-click/tap or Enter/F2 → save by Enter/✓/blur or discard by Escape/×. The validated name-only transaction writes the display label, never the ID.
+- Idle → outline draft **or** marker draft (mutually exclusive) → choose points → explicit save submits candidate to layout API; valid writes to the floor, failed validation leaves saved floor unchanged; cancel discards draft. Switching floors discards the draft.
+- Existing selected editor/search layout is retained; no drag mode. Geometry validation is shared with the existing layout-import route. Imported drawings with incomplete chair counts can validate geometry independently until capacity setup completes.
+
 ## Coverage and limitations
 
 - Covered: table counts, names, shape/size, move and resize controls, polygon persistence and server validation, legacy rectangular JSON, Python/browser polygon acceptance parity.
 - Excluded: photographic floor-plan tracing, wall thickness, door/window CAD tools, polygon vertex drag editing, automatic rearrangement of all tables, assignment to individual numbered chairs. These are not part of Issues #121/#123.
-- The independent prototype is kept at `prototypes/venue-editor-121-123.html`; visual acceptance of its density, controls, and tablet/mobile layout remains required before releasing this major screen change.
+- The independent prototype is kept at `prototypes/venue-editor-121-123.html`; owner approved the design from eight previous screenshots. New desktop and touch acceptance screenshots cover direct drag, inline editing, and markings; final owner review and merge authorization remain separate.

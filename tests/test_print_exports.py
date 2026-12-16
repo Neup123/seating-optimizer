@@ -152,3 +152,14 @@ def test_multi_card_pdf_page_count_and_complete_labels(density, pages):
 def test_multi_card_renderer_rejects_unsupported_densities(density):
     with pytest.raises(ValueError, match="cards_per_page"):
         render_table_cards_pdf(example_plan(), cards_per_page=density)
+
+
+def test_room_markers_are_drawn_only_on_their_own_floor():
+    plan = example_plan()
+    plan.layout.floors[0].room_markers = [((0, 200), (400, 200))]
+    pages = render_floor_svg(plan).pages
+    assert 'stroke-dasharray="7 5"' in pages[0].svg
+    assert 'stroke-dasharray' not in pages[1].svg
+    pdf = read_pdf(render_floor_pdf(plan))
+    assert b"36 176 m 436 176 l" in pdf.pages[0].get_contents().get_data()
+    assert b"36 176 m 436 176 l" not in pdf.pages[1].get_contents().get_data()

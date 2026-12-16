@@ -790,6 +790,20 @@ components:
             prefixItems:
               - {type: number, minimum: 0}
               - {type: number, minimum: 0}
+        room_markers:
+          description: Decorative dashed line segments, each with two distinct points inside the canvas; no seating or placement constraints.
+          type: array
+          maxItems: 100
+          default: []
+          items:
+            type: array
+            minItems: 2
+            maxItems: 2
+            items:
+              type: array
+              minItems: 2
+              maxItems: 2
+              items: {type: number, minimum: 0}
         tables:
           type: array
           items: {$ref: '#/components/schemas/TableDrawing'}

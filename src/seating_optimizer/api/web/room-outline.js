@@ -47,3 +47,17 @@ export function tableFitsRoom(outline,x,y,width,height){
   const corners=[[x,y],[x+width,y],[x+width,y+height],[x,y+height]];
   return corners.every((c,i)=>covered(c,corners[(i+1)%4],outline));
 }
+
+/** Render passive annotations behind tables, consistently in editor and plan. */
+export function appendRoomMarkers(svg, markers = []) {
+  for (const [[x1,y1],[x2,y2]] of markers) {
+    const line = document.createElementNS(svg.namespaceURI, "line");
+    for (const [key,value] of Object.entries({x1,y1,x2,y2})) line.setAttribute(key, value);
+    line.setAttribute("class", "room-marker");
+    line.setAttribute("stroke", "#64748b");
+    line.setAttribute("stroke-width", "1.5");
+    line.setAttribute("stroke-dasharray", "7 5");
+    line.setAttribute("pointer-events", "none");
+    svg.append(line);
+  }
+}

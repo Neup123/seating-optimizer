@@ -62,3 +62,23 @@ def test_self_crossing_nonzero_area_polygon_is_rejected():
     polygon = [(0, 0), (100, 0), (20, 80), (80, 80), (0, 40)]
     with pytest.raises(ValidationError, match="cross or touch"):
         floor(polygon)
+
+
+def test_room_markers_roundtrip_and_do_not_constrain_tables():
+    layout = VenueLayout(floors=[FloorLayout(
+        zone_id="hall", width=100, height=100,
+        room_markers=[((0, 40), (100, 40))],
+        tables=[drawing(30, 35, 20, 20)],
+    )])
+    assert VenueLayout.model_validate_json(layout.model_dump_json()) == layout
+    assert floor().room_markers == []
+
+
+@pytest.mark.parametrize("markers", [
+    [((0, 0), (0, 0))], [((-1, 0), (10, 10))],
+    [((0, 0), (101, 100))], [((0, 0), (float("nan"), 100))],
+    [((0, 0), (10, 10))] * 101,
+])
+def test_invalid_room_markers_are_rejected(markers):
+    with pytest.raises(ValidationError):
+        FloorLayout(zone_id="hall", width=100, height=100, room_markers=markers)

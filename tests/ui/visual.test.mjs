@@ -308,7 +308,7 @@ test("map keyboard arrow move is equivalent to drag and persists local geometry"
   const target=$('#map-editor-svg [data-table-id="G1"]');
   assert.equal(target.getAttribute("tabindex"),"0");
   target.dispatchEvent(new dom.window.KeyboardEvent("keydown",{key:"ArrowRight",bubbles:true}));
-  assert.equal(app.state.layout.floors[0].tables[0].x,before+5);
+  await until(()=>app.state.layout.floors[0].tables[0].x===before+5);
 });
 test("v2 solves include data-model rule instances, show skeleton and fetch view from server",async()=>{
   let finish;
@@ -691,8 +691,9 @@ test("map resize handle changes dimensions without changing chair capacity", asy
   assert.ok(handle);
   const old=app.state.layout.floors[0].tables[0];
   const originalWidth=old.width;
-  handle.dispatchEvent(new dom.window.MouseEvent("pointerdown",
-    {bubbles:true,clientX:180,clientY:160}));
+  const down = new dom.window.MouseEvent("pointerdown", {bubbles:true,clientX:180,clientY:160});
+  Object.defineProperties(down, {isPrimary:{value:true},pointerId:{value:undefined}});
+  handle.dispatchEvent(down);
   dom.window.document.dispatchEvent(new dom.window.MouseEvent("pointermove",
     {bubbles:true,clientX:200,clientY:170}));
   dom.window.document.dispatchEvent(new dom.window.MouseEvent("pointerup",{bubbles:true}));
@@ -739,4 +740,47 @@ test("custom table labels remain consistent between venue and solved workspace",
   assert.match(root.textContent,/Near entrance \(Table G1\)/);
   assert.ok($(".working-table-section"),"table still uses the original stable ID");
   assert.equal($(".working-table-section").dataset.tableId,"G1");
+});
+
+test("map inline rename preserves stable ID, cancels and validates before commit", async () => {
+  let accept=false;
+  const {app,dom,$,root}=await setup(async path=>{
+    if(path==="/v1/layouts/import"&&!accept) throw Error("Rejected map label");
+    return {};
+  });
+  seed(app);app.state.tables[0].name="Window";app.show("map");
+  function edit(selector) {
+    $(selector).dispatchEvent(new dom.window.MouseEvent("dblclick",{bubbles:true}));
+    return $("#map-table-name");
+  }
+  let input=edit(".map-table-number");
+  assert.equal(input.value,"Window");
+  input.value="Cancelled";
+  input.dispatchEvent(new dom.window.KeyboardEvent("keydown",{key:"Escape",bubbles:true}));
+  assert.equal(app.state.tables[0].name,"Window");
+  input=edit(".map-table-label");
+  input.value="Back row";
+  input.form.requestSubmit();
+  await until(()=>root.textContent.includes("Rejected map label"));
+  assert.equal(app.state.tables[0].name,"Window");
+  accept=true;
+  input=edit(".map-table-number");
+  input.value="Back row";input.form.requestSubmit();
+  await until(()=>app.state.tables[0].name==="Back row");
+  assert.equal(app.state.tables[0].id,"G1");
+  assert.equal(app.state.layout.floors[0].tables[0].table_id,"G1");
+  assert.equal($("#table-G1-name").value,"Back row");
+});
+
+test("dashed room markings use validated floor data and can be individually removed", async () => {
+  const {app,$}=await setup();
+  seed(app);app.show("map");
+  click($("#start-room-marker"));
+  [10,200,300,200].forEach((value,i)=> {$("#marker-coordinate-"+i).value=value;});
+  click($("#save-room-marker"));
+  await until(()=>app.state.layout.floors[0].room_markers?.length===1);
+  assert.equal($(".room-marker").getAttribute("stroke-dasharray"),"7 5");
+  click($("#remove-room-marker-0"));
+  await until(()=>app.state.layout.floors[0].room_markers.length===0);
+  assert.equal($(".room-marker"),null);
 });

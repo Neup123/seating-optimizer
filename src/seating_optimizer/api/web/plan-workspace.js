@@ -1,3 +1,4 @@
+import { appendRoomMarkers } from "./room-outline.js";
 /* Interactive v2 working surfaces. All placement data comes from the solved API Plan. */
 import { assignmentMatchesSelection, selectedPlanAssignments, togglePlanSelection,
   partyTotals, portionLabel } from "./plan-selection.js";
@@ -465,6 +466,7 @@ export function renderPlanWorkspace(state, {
       svg.setAttribute("viewBox", "0 0 " + layout.width + " " + layout.height);
       svg.setAttribute("role", "img");
       svg.setAttribute("aria-label", "Interactive floor layout for " + active);
+      appendRoomMarkers(svg, layout.room_markers || []);
       for (const drawing of layout.tables || []) {
         const table = tableOf(plan, drawing.table_id);
         const group = document.createElementNS(svg.namespaceURI, "g");

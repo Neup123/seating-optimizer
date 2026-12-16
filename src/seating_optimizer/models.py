@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from typing import Any, Literal
+from math import isfinite
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -82,12 +83,21 @@ class FloorLayout(Model):
     height: float = Field(gt=0, le=10000)
     # Optional polygon in canvas coordinates; omitted for legacy rectangle rooms.
     room_outline: list[tuple[float, float]] | None = None
+    # Decorative dashed line segments; no solver or placement semantics.
+    room_markers: list[tuple[tuple[float, float], tuple[float, float]]] = Field(
+        default_factory=list, max_length=100)
     tables: list[TableDrawing] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def valid_positions(self) -> "FloorLayout":
         if self.room_outline is not None:
             validate_outline(self.room_outline, self.width, self.height)
+        for start, end in self.room_markers:
+            if start == end:
+                raise ValueError("Room marker endpoints must differ")
+            if any(not (isfinite(x) and isfinite(y) and 0 <= x <= self.width
+                        and 0 <= y <= self.height) for x, y in (start, end)):
+                raise ValueError("Room marker endpoint is outside floor canvas bounds")
         ids = [table.table_id for table in self.tables]
         if len(set(ids)) != len(ids):
             raise ValueError(f"Duplicate table drawing in zone {self.zone_id}")
