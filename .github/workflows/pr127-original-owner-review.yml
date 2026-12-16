@@ -1,0 +1,36 @@
+name: Publish original PR 127 owner-review bundle
+on:
+  push:
+    branches: [evidence/pr127-093eb8e-review]
+permissions:
+  contents: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify the original six files
+        run: |
+          set -eu
+          test "$(git hash-object owner-review/venue-desktop.png)" = "44c42d6d77e80ed4f4cd1f2341e16c88fe8650c0"
+          test "$(git hash-object owner-review/venue-desktop-inline.png)" = "f7572d545124ce722bfc200e1aeefd5110a79638"
+          test "$(git hash-object owner-review/venue-mobile.png)" = "a5297af8ae33459c350d58b57c9b651ebac14d65"
+          test "$(git hash-object owner-review/venue-mobile-inline.png)" = "02481f5ae8383a5e8ae1c134d5657ab8acdc365b"
+          test "$(git hash-object owner-review/venue-mobile-table-settings.png)" = "9ab17a9e98cff78b20f92fc738b42a564d5f281b"
+          test "$(git hash-object owner-review/venue-editor-PR127-review.zip)" = "98198bec6a6079eee79972a66b3ab11e91fe9afd"
+          python - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          root = Path("owner-review")
+          with ZipFile(root / "venue-editor-PR127-review.zip") as archive:
+              names = sorted(p.name for p in root.glob("*.png"))
+              assert sorted(archive.namelist()) == names
+              for name in names:
+                  assert archive.read(name) == (root / name).read_bytes()
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: venue-editor-pr127-original-review
+          path: owner-review/
+          if-no-files-found: error
+          retention-days: 30
