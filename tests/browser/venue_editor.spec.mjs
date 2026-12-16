@@ -63,3 +63,63 @@ test("real venue editor: compact defaults, rename, resize and persisted room out
   await expect(page.locator(".table-row-heading")).toContainText("Near windows");
   await expect(page.locator('[data-table-id="Main"]')).toHaveCount(2);
 });
+
+test("imported venue rejects out-of-room geometry even while chair counts are incomplete", async ({page}) => {
+  await page.goto("/");
+  await page.locator("#nav-map").click();
+  const floor={zone_id:"hall",width:700,height:450,
+    room_outline:[[10,10],[400,10],[400,440],[10,440]],
+    tables:[
+      {table_id:"A",x:40,y:40,width:100,height:80,shape:"rectangle"},
+      {table_id:"B",x:40,y:180,width:100,height:80,shape:"rectangle"}
+    ]};
+  await page.locator("#layout-file").setInputFiles({
+    name:"outline.json",mimeType:"application/json",
+    buffer:Buffer.from(JSON.stringify({floors:[floor]}))
+  });
+  const a=page.locator('form[data-table-id="A"]');
+  const input=(key)=>a.locator("#table-A-"+key);
+  const shape=page.locator('#map-editor-svg [data-table-id="A"] rect').first();
+  await expect(input("capacity")).toBeVisible();
+  await input("capacity").fill("5"); await input("capacity").blur();
+  await expect(page.locator("#notice")).toContainText("Geometry validated");
+  await expect(page.locator("#table-B-capacity")).toHaveValue("");
+  async function rejectGeometry(action){
+    const response=page.waitForResponse(r=>r.url().endsWith("/v1/layouts/import")&&r.request().method()==="POST");
+    await action();
+    expect((await response).status()).toBeGreaterThanOrEqual(400);
+  }
+  await rejectGeometry(async()=>{await input("x").fill("350");await input("x").blur();});
+  await expect(a.locator(".save-state")).toContainText("outside room outline");
+  await expect(input("x")).toHaveValue("350"); // retained draft
+  await expect(shape).toHaveAttribute("x","40"); // saved drawing unchanged
+  await input("x").fill("50");await input("x").blur();
+  await expect(shape).toHaveAttribute("x","50");
+  await expect(page.locator("#notice")).toContainText("Geometry validated");
+
+  // Direct dragging and resizing are also rejected by the real API.
+  const svg=page.locator("#map-editor-svg");
+  await svg.scrollIntoViewIfNeeded();
+  const box=await svg.boundingBox();
+  async function dragOutside(target,canvasDx){
+    await target.scrollIntoViewIfNeeded();
+    const b=await target.boundingBox();
+    if(!b||!box)throw Error("Map target unavailable");
+    const x=b.x+b.width/2,y=b.y+b.height/2;
+    await rejectGeometry(async()=>{
+      await page.mouse.move(x,y);await page.mouse.down();
+      await page.mouse.move(x+box.width*canvasDx/700,y,{steps:8});
+      await page.mouse.up();
+    });
+    await expect(page.locator("#notice")).toContainText("outside room outline");
+  }
+  await dragOutside(shape,330);
+  await expect(shape).toHaveAttribute("x","50");
+  await dragOutside(page.locator('#map-editor-svg [data-table-id="A"] .map-resize-handle'),330);
+  await expect(shape).toHaveAttribute("width","100");
+  await page.reload();await page.locator("#nav-map").click();
+  await expect(input("x")).toHaveValue("50");
+  await expect(input("width")).toHaveValue("100");
+  await expect(input("capacity")).toHaveValue("5");
+  await expect(page.locator("#table-B-capacity")).toHaveValue("");
+});

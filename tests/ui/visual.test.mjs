@@ -635,6 +635,37 @@ test("table edits are validated before commit and rejected drafts stay visible",
   assert.match(root.textContent,/Server validated/);
 });
 
+test("incomplete imported chair counts never bypass geometry validation", async () => {
+  let reject=true;
+  const {app,root,$,dom,calls}=await setup(async (path,payload)=>{
+    if(path==="/v1/layouts/import"){
+      assert.equal(payload.tables,undefined,"incomplete metadata must be omitted");
+      assert.equal(payload.zones,undefined);
+      if(reject) throw Error("Table drawing G1 is outside room outline");
+      return {floors:[]};
+    }
+    return {};
+  });
+  seed(app);
+  app.state.layout=structuredClone(layout);
+  app.state.tables.find(t=>t.id==="U1").capacity=null;
+  app.show("map");
+  const drawing=app.state.layout.floors[0].tables[0];
+  const initialX=drawing.x;
+  const x=$("#table-G1-x");
+  setValue(x,"300",dom.window);
+  await until(()=>$(".table-editor .save-state").textContent.includes("Not saved"));
+  assert.equal(drawing.x,initialX);
+  assert.equal(x.value,"300");
+  assert.match($(".table-editor .save-state").textContent,/outside room outline/);
+  reject=false;
+  setValue(x,"30",dom.window);
+  await until(()=>drawing.x===30);
+  assert.equal(calls.filter(([path])=>path==="/v1/layouts/import").length,2);
+  assert.match(root.textContent,/Geometry validated and saved locally/);
+  assert.equal(app.state.validatedTables.G1,undefined,"incomplete metadata is not fully validated");
+});
+
 test("venue editor uses compact searchable rows and stable readable table names", async () => {
   const {app,dom,$,$$,root,calls}=await setup(async()=>({}));
   seed(app);app.show("map");

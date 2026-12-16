@@ -1424,19 +1424,11 @@ export function createApp(root, api = createGateway()) {
           }))
         };
         const candidateTables=state.tables.map(old=>old.id===table.id?proposedTable:old);
-        // A freshly imported map can contain many tables whose chair counts
-        // have not yet been assigned. Validate only when the whole venue can
-        // satisfy the server schema; do not block incremental initial setup.
+        // A freshly imported map may have incomplete chair counts. The
+        // geometry-only import still validates every drawing before saving;
+        // it cannot yet validate the complete table metadata.
         const awaitingCapacities=candidateTables.some(t=>
           !Number.isInteger(Number(t.capacity)) || Number(t.capacity)<1);
-        if (awaitingCapacities) {
-          Object.assign(table,proposedTable);
-          Object.assign(drawing,proposedDrawing);
-          syncDrawingMetadata(state.tables, state.layout);
-          delete state.validatedTables[drawing.table_id];
-          invalidate();announce("Saved locally. Finish chair counts for all tables, then validate layout.");
-          return;
-        }
         indicator.textContent="Validating changes…";
         indicator.classList.add("unsaved");
         try {
@@ -1449,8 +1441,13 @@ export function createApp(root, api = createGateway()) {
         Object.assign(table,proposedTable);
         Object.assign(drawing,proposedDrawing);
           syncDrawingMetadata(state.tables, state.layout);
-        state.validatedTables[drawing.table_id]=true;
-        invalidate();announce("Saved and validated table " + drawing.table_id + ".");
+        if (awaitingCapacities) {
+          delete state.validatedTables[drawing.table_id];
+          invalidate();announce("Geometry validated and saved locally. Finish chair counts for all tables, then validate layout.");
+        } else {
+          state.validatedTables[drawing.table_id]=true;
+          invalidate();announce("Saved and validated table " + drawing.table_id + ".");
+        }
       });
       const compact = element("details", "table-row-details");
       compact.dataset.tableName = [drawing.table_id, table?.name || ""].join(" ");
