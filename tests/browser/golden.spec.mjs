@@ -90,6 +90,7 @@ test("golden 120 guest registrations: v2 criteria, API solve, selection, print a
   await page.locator("#criterion-field").selectOption("mobility");
   await page.locator("#criterion-value").selectOption(JSON.stringify("wheelchair"));
   await page.locator("#rule-mode-0").selectOption("hard");
+  await page.locator("#rule-enabled-0").check();
   await expect(page.locator(".rule-accordion")).toHaveCount(1);
   const criterionControls=await Promise.all(["#criterion-field","#criterion-op","#criterion-value"]
     .map(async selector=>page.locator(selector).boundingBox()));
@@ -105,7 +106,9 @@ test("golden 120 guest registrations: v2 criteria, API solve, selection, print a
   await shot(page,info,"05-rules-hard-expanded");
   await choose(page,"intra","own_attribute_grouping");
   await page.locator("#criterion-field").selectOption("language");
+  await page.locator("#rule-enabled-1").check();
   await choose(page,"venue","holes_term");
+  await page.locator("#rule-enabled-2").check();
   await expect(page.locator(".rule-accordion")).toHaveCount(3);
   await expect(page.locator(".rule-accordion-body")).toHaveCount(1);
   await shot(page,info,"06-rules-accordion");
@@ -293,6 +296,7 @@ test("rule property preferences share venue vocabulary and solve through v2 only
   await page.locator("#criterion-value").selectOption(JSON.stringify("wheelchair"));
   await expect(page.locator("#rule-property")).toHaveValue("accessible");
   await page.locator("#rule-weight-0").selectOption("25");
+  await page.locator("#rule-enabled-0").check();
   await page.locator("#nav-plan").click();
   const res=page.waitForResponse(r=>r.url().endsWith("/v2/solve"));
   await page.locator("#solve-plan").click();

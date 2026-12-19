@@ -24,7 +24,7 @@ function setupEditor(rules) {
   const state={rules,ruleQuery:"",expandedRuleId:rules[0]?.id,
     guests:[{id:"g1",name:"Alice",group_id:"family-1",attributes:{language:"English"}},
       {id:"g2",name:"Bob",group_id:"family-2",attributes:{language:"French"}}],
-    tables:[],zones:[],catalog:[{engine:"intra",mechanism:"own_attribute_grouping",modes:["soft","hard"]}],
+    tables:[],zones:[],catalog:[{engine:"intra",mechanism:"own_attribute_grouping",modes:["soft","hard"],polarities:["reward","penalty"]}],
     ruleEngine:"intra",ruleMechanism:"own_attribute_grouping",nextRule:10};
   const render=()=>root.replaceChildren(renderGenericRules(state,{changed:render,announce:()=>{}}));
   render();return {dom,root,state,render};

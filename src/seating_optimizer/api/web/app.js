@@ -390,6 +390,7 @@ export function createApp(root, api = createGateway()) {
   let viewObjectUrl = null;
   let listContentEndpoint = null;
   let viewRequest = 0;
+  let inputVersion = 0;
   let working = false;
   let noticesIssued = 0;
   let confirmingErase = false;
@@ -476,6 +477,7 @@ export function createApp(root, api = createGateway()) {
     invalidate();
   }
   function clearBrowserData() {
+    ++inputVersion;
     const catalog = state.catalog;
     const statusCapabilities = state.statusCapabilities;
     // Saved templates can contain named party targets, so clear both versions as well.
@@ -492,6 +494,7 @@ export function createApp(root, api = createGateway()) {
     }
   }
   function newSession() {
+    ++inputVersion;
     const catalog = state.catalog;
     const statusCapabilities = state.statusCapabilities;
     clearObjectUrl();
@@ -545,6 +548,7 @@ export function createApp(root, api = createGateway()) {
     finally { working = false; }
   }
   function invalidate() {
+    ++inputVersion;
     if (["optimal", "feasible"].includes(state.plan?.status))
       state.lastGoodPlan = deepCopy(state.plan);
     if (state.lastGoodPlan) state.planStale = true;
@@ -864,7 +868,11 @@ export function createApp(root, api = createGateway()) {
   function renderRules() {
     return renderGenericRules(state, {
       changed: (invalidatePlan = true) => { if (invalidatePlan) invalidate(); saveSession(); render(); },
-      announce
+      announce,
+      optimize: () => { state.screen = "plan"; render(); return attempt(solveSeating); },
+      viewPlan: () => { state.screen = "plan"; render(); },
+      hasCurrentScore: !state.planStale && !state.restoredAfterFailure &&
+        planHasCapability(state.plan?.status, "complete")
     });
   }
 
@@ -1895,6 +1903,47 @@ export function createApp(root, api = createGateway()) {
     }
     return output.replace(/rule:[\w.-]+/g,"An unidentified required consideration");
   }
+  async function solveSeating() {
+    const problem = projectProblem();
+    const solveVersion = inputVersion;
+    state.solving = true; render();
+    let plan;
+    try { plan = await api.post("/v2/solve", problem); }
+    catch (error) {
+      // An unsuccessful request is not an instruction to discard the last solved seating.
+      if (!state.plan && state.lastGoodPlan && !state.planStale)
+        state.plan = deepCopy(state.lastGoodPlan);
+      state.restoredAfterFailure = Boolean(state.plan);
+      throw error;
+    }
+    finally { state.solving = false; render(); }
+    // A rule, venue, or import edit made while the solver was running
+    // invalidates this result; never promote stale inputs to a current plan.
+    if (solveVersion !== inputVersion) {
+      announce("Inputs changed during optimization. Optimize again.", true);
+      return;
+    }
+    state.plan = plan;
+    state.planStale = false;
+    state.restoredAfterFailure = false;
+    if (planHasCapability(plan.status, "complete"))
+      state.lastGoodPlan = deepCopy(plan);
+    state.manualInstructions = deepCopy(plan.manual_instructions || state.manualInstructions);
+    state.reassignResponse = null;
+    state.reassignMode = null;
+    state.view = "table";
+    state.viewContent = null;
+    state.selectedPlanItem = null;
+    state.expandedPartyKey = null;
+    state.workspaceFloor = "";
+    state.focusedTableId = "";
+    ++viewRequest;
+    clearObjectUrl();
+    announce("Solver returned " + plan.status.toUpperCase() + "; " +
+      (plan.assignments?.length || 0) + " group " +
+      ((plan.assignments?.length || 0) === 1 ? "assignment." : "assignments."));
+    if (state.screen === "plan" && planHasCapability(plan.status, "complete")) await loadView("table");
+  }
   function renderPlan() {
     const area = element("div");
     const controls = card("Solve seating");
@@ -1905,40 +1954,7 @@ export function createApp(root, api = createGateway()) {
       textField("Time limit (seconds)", state.seconds, v => { state.seconds = Number(v); invalidate(); render(); },
         { id: "time-limit", type: "number", min: 0.1, step: 0.1 }));
     controls.append(row(
-      action("Optimize seating", () => attempt(async () => {
-        const problem = projectProblem();
-        state.solving = true; render();
-        let plan;
-        try { plan = await api.post("/v2/solve", problem); }
-        catch (error) {
-          // An unsuccessful request is not an instruction to discard the last solved seating.
-          if (!state.plan && state.lastGoodPlan && !state.planStale)
-            state.plan = deepCopy(state.lastGoodPlan);
-          state.restoredAfterFailure = Boolean(state.plan);
-          throw error;
-        }
-        finally { state.solving = false; render(); }
-        state.plan = plan;
-        state.planStale = false;
-        state.restoredAfterFailure = false;
-        if (planHasCapability(plan.status, "complete"))
-          state.lastGoodPlan = deepCopy(plan);
-        state.manualInstructions = deepCopy(plan.manual_instructions || state.manualInstructions);
-        state.reassignResponse = null;
-        state.reassignMode = null;
-        state.view = "table";
-        state.viewContent = null;
-        state.selectedPlanItem = null;
-        state.expandedPartyKey = null;
-        state.workspaceFloor = "";
-        state.focusedTableId = "";
-        ++viewRequest;
-        clearObjectUrl();
-        announce("Solver returned " + plan.status.toUpperCase() + "; " +
-          (plan.assignments?.length || 0) + " group " +
-          ((plan.assignments?.length || 0) === 1 ? "assignment." : "assignments."));
-        if (planHasCapability(plan.status, "complete")) await loadView("table");
-      }), "primary", "solve-plan")
+      action("Optimize seating", () => attempt(solveSeating), "primary", "solve-plan")
     ));
     controls.append(advanced);
     if (state.solving) {

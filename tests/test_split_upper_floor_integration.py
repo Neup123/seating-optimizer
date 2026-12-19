@@ -1,10 +1,9 @@
 """Integrated 92-person upper-floor fixture from the original 230-guest finding.
 
 Unlike candidate-score fixtures this leaves the 36-person clan unpinned and
-asks both solver engines to place it. The 56 other upper-floor guests are
-pinned to their known, arithmetically feasible four-table packing. This is
-a deterministic subset regression, NOT a replay of the missing 230-person
-production input or a whole-event performance benchmark.
+asks both solver engines to place it and all 56 other upper-floor guests,
+without pins. This is a deterministic subset regression, NOT a replay of
+the missing 230-person production input or a whole-event performance benchmark.
 """
 from __future__ import annotations
 
@@ -27,16 +26,13 @@ def upper_floor_fixture():
     ]
     sizes = [8, 4, 2, 7, 7, 5, 5, 4, 5, 5, 4]
     # 8+4+2, 7+7, 5+5+4 and 5+5+4 each fill one 14-chair table.
-    tables_for_parties = ["U1"] * 3 + ["U2"] * 2 + ["U3"] * 3 + ["U4"] * 3
-    locks = {}
-    for index, (size, table_id) in enumerate(zip(sizes, tables_for_parties)):
+    for index, size in enumerate(sizes):
         for member in range(size):
             guest_id = f"other-{index}-{member}"
             guests.append(
                 Guest(id=guest_id, name=f"Other {index} member {member}",
                       group_id=f"other-{index}")
             )
-            locks[guest_id] = table_id
 
     layout = VenueLayout(floors=[
         FloorLayout(
@@ -52,7 +48,7 @@ def upper_floor_fixture():
         session_id="upper-92-integration",
         zones=[Zone(id="upper", name="Upper")],
         tables=tables, layout=layout, guests=guests,
-        locked_guest_tables=locks, splittable_groups=["clan"],
+        splittable_groups=["clan"],
         config=SolverConfig(time_limit_seconds=12, workers=1, random_seed=42),
     )
 

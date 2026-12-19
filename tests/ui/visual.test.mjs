@@ -4,19 +4,19 @@ import { JSDOM } from "jsdom";
 import { createApp, createGateway, friendlyApiError } from "../../src/seating_optimizer/api/web/app.js";
 
 const catalog = [
-  {engine:"intra",mechanism:"split_term",modes:["soft"]},
-  {engine:"intra",mechanism:"own_attribute_grouping",modes:["soft","hard"]},
-  {engine:"inter",mechanism:"pair_relation",modes:["hard","soft"]},
-  {engine:"inter",mechanism:"criterion_pairs",modes:["hard","soft"]},
-  {engine:"inter",mechanism:"table_pattern",modes:["soft"]},
-  {engine:"inter",mechanism:"companionship",modes:["soft"]},
-  {engine:"venue",mechanism:"placement_by_criterion",modes:["hard","soft"]},
-  {engine:"venue",mechanism:"tiered_placement",modes:["staged"]},
-  {engine:"venue",mechanism:"property_need",modes:["hard","soft"]},
-  {engine:"venue",mechanism:"holes_term",modes:["soft"]},
-  {engine:"venue",mechanism:"property_fit",modes:["soft"]},
-  {engine:"venue",mechanism:"locked_assignment",modes:["hard"]},
-  {engine:"stage",mechanism:"priority_mark",modes:["mark"]}
+  {engine:"intra",mechanism:"split_term",modes:["soft"],polarities:["penalty"]},
+  {engine:"intra",mechanism:"own_attribute_grouping",modes:["soft","hard"],polarities:["reward","penalty"]},
+  {engine:"inter",mechanism:"pair_relation",modes:["hard","soft"],polarities:["reward","penalty"]},
+  {engine:"inter",mechanism:"criterion_pairs",modes:["hard","soft"],polarities:["reward","penalty"]},
+  {engine:"inter",mechanism:"table_pattern",modes:["soft"],polarities:["reward","penalty"]},
+  {engine:"inter",mechanism:"companionship",modes:["soft"],polarities:["penalty"]},
+  {engine:"venue",mechanism:"placement_by_criterion",modes:["hard","soft"],polarities:["reward"]},
+  {engine:"venue",mechanism:"tiered_placement",modes:["staged"],polarities:[]},
+  {engine:"venue",mechanism:"property_need",modes:["hard","soft"],polarities:["penalty"]},
+  {engine:"venue",mechanism:"holes_term",modes:["soft"],polarities:["penalty"]},
+  {engine:"venue",mechanism:"property_fit",modes:["soft"],polarities:["reward"]},
+  {engine:"venue",mechanism:"locked_assignment",modes:["hard"],polarities:[]},
+  {engine:"stage",mechanism:"priority_mark",modes:["mark"],polarities:[]}
 ];
 const planStatusPolicy = {
   optimal: {complete:true,printable:true,reviewable:false,retryable:false},
@@ -822,4 +822,103 @@ test("dashed room markings use validated floor data and can be individually remo
   click($("#remove-room-marker-0"));
   await until(()=>app.state.layout.floors[0].room_markers.length===0);
   assert.equal($(".room-marker"),null);
+});
+
+test("authored rules are explicit drafts; duplication preserves criteria but never activates them",async()=>{
+  const {app,dom,$}=await setup();seed(app);
+  chooseMechanism(app,$,dom,"inter","criterion_pairs");
+  assert.equal(app.state.rules[0].enabled,false);
+  setValue($("#criterion-field"),"language",dom.window);
+  setValue($("#criterion-value"),"null",dom.window);
+  setValue($("#criterion-scope"),"all",dom.window);
+  setValue($("#rule-polarity-0"),"penalty",dom.window);
+  setValue($("#rule-weight-0"),"25",dom.window);
+  assert.equal(app.state.rules[0].criterion.value,null);
+  assert.equal(Object.hasOwn(app.state.rules[0].criterion,"scope"),false);
+  assert.equal(app.state.rules[0].polarity,"penalty");
+  $("#rule-enabled-0").checked=true;
+  $("#rule-enabled-0").dispatchEvent(new dom.window.Event("change",{bubbles:true}));
+  assert.equal(app.state.rules[0].enabled,true);
+  click($("#duplicate-rule-0"));
+  assert.equal(app.state.rules.length,2);
+  assert.notEqual(app.state.rules[1].id,app.state.rules[0].id);
+  assert.deepEqual(app.state.rules[1].criterion,app.state.rules[0].criterion);
+  assert.equal(app.state.rules[1].enabled,false);
+  assert.equal(app.state.rules[1].weight,25);
+  setValue($("#rule-weight-1"),"1",dom.window);
+  assert.equal(app.state.rules[0].weight,25);
+  assert.equal(app.state.rules[1].weight,1);
+});
+
+test("incomplete rules cannot be enabled; catalog restricts structural polarity",async()=>{
+  const {app,dom,$}=await setup();seed(app);
+  chooseMechanism(app,$,dom,"intra","split_term");
+  assert.deepEqual([...$("#rule-polarity-0").options].map(o=>o.value),["penalty"]);
+  chooseMechanism(app,$,dom,"inter","pair_relation");
+  const second=[...document.querySelectorAll("label")].find(el=>el.textContent.startsWith("Second family")).querySelector("select");
+  setValue(second,app.state.rules[1].targets[0],dom.window);
+  assert.equal($("#rule-enabled-1").disabled,true);
+  assert.match($(".rule-input-hint").textContent,/two different families/);
+  chooseMechanism(app,$,dom,"venue","property_fit");
+  assert.equal(app.state.rules[2].criterion.subject,"family");
+  assert.ok([...$("#criterion-field").options].every(o=>o.value==="party_size"||o.value.includes("(")));
+});
+
+test("Rules can solve via one shared v2 path and show exact current points, never stale points",async()=>{
+  const {app,dom,$,calls}=await setup(async path=>{
+    if(path==="/v2/solve") return {...plan,score_breakdown:[{rule_id:"rule-1",points:-5}],total_score:-5};
+    return {};
+  });seed(app);chooseMechanism(app,$,dom,"venue","holes_term");
+  $("#rule-enabled-0").checked=true;
+  $("#rule-enabled-0").dispatchEvent(new dom.window.Event("change",{bubbles:true}));
+  click($("#optimize-rules"));
+  await until(()=>app.state.plan?.total_score===-5);
+  assert.equal(app.state.screen,"plan");
+  assert.equal(calls.filter(([path])=>path==="/v2/solve").length,1);
+  click($("#nav-rules"));
+  assert.equal($(".rule-result-points").textContent,"Result: -5 pts");
+  setValue($("#rule-weight-0"),"25",dom.window);
+  assert.equal($(".rule-result-points"),null);
+  assert.match($(".rule-plan-status").textContent,/needs recalculation/);
+});
+
+test("hard pair grouping has explicit polarity but no scoring weight; criterion priority marks use family fields",async()=>{
+  const {app,dom,$}=await setup();seed(app);
+  chooseMechanism(app,$,dom,"inter","criterion_pairs");
+  setValue($("#rule-polarity-0"),"penalty",dom.window);
+  setValue($("#rule-mode-0"),"hard",dom.window);
+  assert.equal(app.state.rules[0].polarity,"penalty");
+  assert.equal(app.state.rules[0].weight,null);
+  assert.equal($("#rule-weight-0"),null);
+  assert.equal($("#rule-polarity-0").value,"penalty");
+  assert.equal($("#rule-polarity-0").selectedOptions[0].textContent,"Forbid unwanted mixing");
+  chooseMechanism(app,$,dom,"stage","priority_mark");
+  const selector=[...document.querySelectorAll("label")].find(el=>el.textContent.startsWith("Selector")).querySelector("select");
+  setValue(selector,"criterion",dom.window);
+  assert.equal(app.state.rules[1].criterion.subject,"family");
+  assert.equal(app.state.rules[1].criterion.field,"party_size");
+  assert.equal($("#rule-weight-1"),null);
+});
+
+test("marked small-party table can be used by a manually authored family-property preference",async()=>{
+  const {app,dom,$}=await setup();seed(app);
+  app.state.tables[0].small_group_priority=true;
+  chooseMechanism(app,$,dom,"venue","property_fit");
+  const marker=[...$("#rule-property").options].find(o=>o.value==="small_group_priority");
+  assert.ok(marker);
+  assert.equal(marker.textContent,"Small-party priority");
+  setValue($("#rule-property"),"small_group_priority",dom.window);
+  assert.equal(app.state.rules[0].property,"small_group_priority");
+  assert.equal(app.state.rules[0].criterion.subject,"family");
+  assert.equal(app.state.tables[0].properties.includes("small_group_priority"),false);
+  assert.equal(app.state.rules[0].enabled,false);
+});
+
+test("pair selection controls have stable accessible labels independent of selected options",async()=>{
+  const {app,dom,$}=await setup();seed(app);
+  chooseMechanism(app,$,dom,"inter","pair_relation");
+  const first=$('select[aria-label="First family"]');
+  const second=$('select[aria-label="Second family"]');
+  assert.ok(first);assert.ok(second);
+  assert.notEqual(first.value,second.value);
 });

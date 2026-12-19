@@ -471,3 +471,48 @@ pre{padding:17px;white-space:pre-wrap;overflow-wrap:anywhere;background:#162e3b;
 .map-gesture-hint{margin:0 0 7px;font-size:12px}
 .map-gesture-touch{display:none}
 @media (pointer:coarse){.map-gesture-touch{display:inline}.map-gesture-desktop{display:none}}
+
+/* Rules workspace: one compact editor, a clear path to an actual solve,
+ * desktop and touch-sized controls. No score is estimated in the browser. */
+.rule-creation{max-width:100%;margin-bottom:12px;padding:14px 18px}
+.rule-creation h2,.rule-plan-status h2{margin:0;font-size:16px}
+.rule-creation .new-rule-form{border:0;background:transparent;padding:0;margin:4px 0 0}
+.rule-creation .new-rule-form .control-row{margin:0;align-items:flex-end}
+.rule-creation .new-rule-form label{width:auto}
+.rule-plan-status{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:13px 18px;flex-wrap:wrap;margin-bottom:19px}
+.rule-plan-info{flex:1 1 270px;min-width:0}
+.rule-plan-info p{margin:5px 0 0}
+.rule-plan-status>.control-row{margin:0;align-items:center}
+.rule-plan-status>.muted{margin:0;flex-basis:100%}
+.rule-row-state,.rule-result-points{font-size:11px;font-weight:650;color:#5d737c}
+.rule-result-points{color:#17696f;font-variant-numeric:tabular-nums}
+.rule-input-hint,.rule-unit,.rule-composition-hint{margin:0;max-width:75ch;font-size:12px}
+.condition-join{font-size:11px;font-weight:750;color:#58717c}
+.rules-list #rule-search{width:min(100%,360px);margin-bottom:9px}
+@media(max-width:620px){
+ .rule-creation,.rule-plan-status{padding:12px}
+ .rule-creation .new-rule-form .control-row{align-items:stretch}
+ .rule-creation .new-rule-form .compact-field{width:100%;min-width:0}
+ .rule-creation .new-rule-form .compact-field select{min-width:0;max-width:none;width:100%}
+ .rule-creation #add-rule{align-self:flex-start;min-height:42px}
+ .rule-plan-status>.control-row{justify-content:flex-start;width:100%;flex-wrap:wrap}
+ .rule-plan-status button{min-height:42px}
+ .rule-accordion-head{grid-template-columns:38px minmax(0,1fr) 40px 38px;gap:4px;padding:7px}
+ .rule-accordion-head .icon-button{min-width:38px;min-height:42px}
+ .rule-switch{min-height:42px;cursor:pointer}
+ .rule-row-state,.rule-result-points{white-space:normal}
+ .rule-accordion-head .rule-weight-label{display:block;grid-column:2;grid-row:2;font-size:11px}
+ .rule-accordion-head>.badge{display:none}
+ .rule-accordion-head>.rule-switch{grid-column:3;grid-row:1}
+ .rule-accordion-head>.danger-icon{grid-column:4;grid-row:1}
+}
+
+/* Keep each pattern condition together on phones; the fact takes its own
+   row, with the comparison, count and removal on the next aligned row. */
+@media(max-width:700px){
+ .rules-v2 .pattern-condition-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 42px;gap:6px;align-items:end;width:100%}
+ .rules-v2 .pattern-condition-row>.compact-field:first-child{grid-column:1/-1}
+ .rules-v2 .pattern-condition-row>.compact-field{width:100%;min-width:0}
+ .rules-v2 .pattern-condition-row select,.rules-v2 .pattern-condition-row input{min-width:0;width:100%;max-width:100%}
+ .rules-v2 .pattern-condition-row>.icon-button{width:42px;min-width:42px;height:40px}
+}
