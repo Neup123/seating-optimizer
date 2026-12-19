@@ -6,7 +6,8 @@ The venue editor stores each table's capacity and drawing together. Ordinary fie
 2. On change, the editor submits the complete candidate venue geometry and table metadata for server validation, without mutating the active layout yet.
 3. If the server rejects it, the current table and layout remain unchanged, the unsaved value stays in the text field, and the inline status says **Not saved** with the reason. Correct the input and try again; there is no half-applied table edit.
 4. On a successful response, the editor atomically commits the capacity, properties, priority flag, shape and coordinates, and shows **Server validated**.
-5. Dragging or keyboard-moving a drawing clears the previously validated marker, because the drawing has changed after that validation. Use the **Validate layout** action before final export or solve when map positions have been moved.
+   When imported chair counts are incomplete, the API still validates the entire proposed geometry without incomplete table metadata. The editor saves valid edits locally but does not show the full server-validation badge until table metadata is complete. Rejected geometry never becomes part of the saved map.
+5. Dragging, resizing or keyboard-moving a drawing validates a separate geometry candidate before committing; the field-editor validation badge is cleared. A rejected or cancelled gesture leaves the saved drawing intact. Inline name editing uses the same layout-validation endpoint and never rekeys a table.
 
 The live API remains authoritative. This is not a second independent JavaScript geometry validator; the same API entrypoint is used for import and full-layout validation.
 

@@ -87,6 +87,9 @@ def render_floor_svg(plan: Plan) -> SvgFloorBundle:
             f'<title>Floor {escape(floor.zone_id)} — session {escape(plan.session_id)}</title>',
             f'<rect width="{floor.width:g}" height="{floor.height:g}" fill="white"/>',
         ]
+        for (x1, y1), (x2, y2) in floor.room_markers:
+            chunks.append(f'<line x1="{x1:g}" y1="{y1:g}" x2="{x2:g}" y2="{y2:g}" '
+                          'stroke="#64748b" stroke-width="1.5" stroke-dasharray="7 5"/>')
         for drawing in floor.tables:
             table_id = escape(drawing.table_id, quote=True)
             x, y, width, height = drawing.x, drawing.y, drawing.width, drawing.height
@@ -162,6 +165,14 @@ def render_floor_pdf(plan: Plan) -> bytes:
         doc.setTitle(f"Seating floor maps — {plan.session_id}")
         doc.setFont(font_name, 13)
         doc.drawString(margin, floor.height + margin + 22, f"Floor: {floor.zone_id} — {plan.session_id}")
+        doc.saveState()
+        doc.setStrokeColorRGB(0.39, 0.45, 0.55)
+        doc.setLineWidth(1.5)
+        doc.setDash(7, 5)
+        for (x1, y1), (x2, y2) in floor.room_markers:
+            doc.line(margin + x1, margin + floor.height - y1,
+                     margin + x2, margin + floor.height - y2)
+        doc.restoreState()
         for drawing in floor.tables:
             center, top = _draw_outline(doc, floor, drawing, margin=margin)
             doc.setFont(font_name, 10)

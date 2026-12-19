@@ -11,7 +11,7 @@ shortcuts where a repeated interactive list or map needs directional movement.
 | Person/party selection checkboxes | Tab, Space | Use the native checkbox for selecting a whole party or one person; checkboxes do not inherit row shortcuts |
 | Reassignment controls | Tab, Enter, Escape | Native controls and actions; Escape closes an active reassignment editor and returns focus to the selection toolbar |
 | Working floor map | Up/Down/Left/Right, Enter/Space, Escape | Arrows move focus between table shapes; Enter/Space focuses a table; Escape clears the focused table and returns focus to floor selector |
-| Venue map | Arrows | Move the focused table drawing by five canvas units per keypress, constrained to floor boundaries; exact coordinate fields remain an alternative |
+| Venue map | Arrows, Shift+Arrows, Enter/F2, Escape | Move the focused table by five canvas units, resize with Shift, rename the label with Enter/F2 and cancel inline rename with Escape. Marking endpoints also accept numeric keyboard input. |
 
 Avoid interpreting these unmodified keys when a nested input, button or checkbox already owns the key. Keyboard shortcuts operate only while the corresponding row or map shape has focus. Do not delete a family assignment by pressing Delete on a row; removing people has larger consequences and must continue through its explicit confirmation flow.
 
