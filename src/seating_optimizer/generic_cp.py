@@ -13,6 +13,7 @@ from ortools.sat.python import cp_model
 
 from .objective_priority import split_mixing_terms
 from .adjacency import neighbouring_tables
+from .capacity_hint import add_capacity_hint
 from .generic_rules import (Criterion, GenericRule, compare_value, criterion_pairs_for_rule,
                             guest_value, match_family, match_guest, matches_party, relation_points)
 from .pattern_rules import add_comparison
@@ -44,9 +45,8 @@ class Build:
         # A large family must be compared only with tables that satisfy its
         # HARD venue rules. The unrestricted largest table may be on a floor
         # which is prohibited for that family (same contract as v1).
+        admissible_by_group = {}
         for gid, members in groups.items():
-            if gid in linked or gid in self.split:
-                continue
             admissible = set(range(self.n))
             for rule in problem.rules:
                 if not rule.enabled or rule.mode != "hard":
@@ -70,8 +70,9 @@ class Build:
                         lookup[rule.target] == gid):
                     admissible &= {j for j, table in enumerate(self.tables)
                                    if table.id == rule.table}
+            admissible_by_group[gid] = admissible
             largest = max((self.tables[j].capacity for j in admissible), default=0)
-            if chairs_needed(members) > largest:
+            if gid not in linked and gid not in self.split and chairs_needed(members) > largest:
                 self.split.add(gid)
         self.x = {(gid, j): self.model.NewBoolVar(f"v2:x:{gid}:{j}")
                   for gid in groups for j in range(self.n)}
@@ -113,6 +114,14 @@ class Build:
         self.fallback_by_rule = {}
         self._linked_neighbours()
         self._linked_together_clusters()
+        if self.split and any(
+            r.enabled and r.mechanism == "split_term" for r in problem.rules
+        ) and all(
+            not r.enabled or r.mode == "soft" or (
+                r.mode == "hard" and r.mechanism in ("placement_by_criterion", "property_need"))
+            for r in problem.rules):
+            add_capacity_hint(self.model, groups, self.tables, self.split, admissible_by_group,
+                              problem, self.x, self.guest_at)
 
     def guard(self, rule):
         # A conflict names both stable instance ID and operator-visible name.

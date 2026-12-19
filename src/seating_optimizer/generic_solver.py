@@ -262,8 +262,10 @@ def _core(problem):
                          ("intra", "split_term") for rule in problem.rules)
     priority_bits = ([builder.x[gid, j] for gid in builder.split for j in range(builder.n)]
                      if split_priority else [])
-    optimizer, result, priority_proven, _ = optimize_with_split_priority(
+    optimization = optimize_with_split_priority(
         builder.model, builder.terms, priority_bits, problem.config, builder.solver)
+    optimizer, result = optimization.solver, optimization.status
+    priority_proven = optimization.priority_proven
     if result not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         conflicts = []
         if result == cp_model.INFEASIBLE:
@@ -301,10 +303,10 @@ def _core(problem):
             if rule_id in by_id:
                 by_rule[rule_id] = relation_points(by_id[rule_id], optimizer.Value(flag))
         score = sum(by_rule.values())
-    if score != round(optimizer.ObjectiveValue()):
+    if score != optimization.objective_points:
         raise RuntimeError(
             f"v2 objective/report mismatch: reported {score}; optimized "
-            f"{optimizer.ObjectiveValue()} (by rule: {by_rule})"
+            f"{optimization.objective_points} (by rule: {by_rule})"
         )
     assignments = []
     for gid, members in groups.items():
@@ -333,7 +335,9 @@ def _core(problem):
         session_id=problem.session_id,
         status=("optimal" if result == cp_model.OPTIMAL and priority_proven else "feasible"),
         validation_warnings=(["Minimum split count could not be proved within the time limit."]
-                             if split_priority and not priority_proven else []),
+                             if split_priority and not priority_proven else []) +
+                            (["Earlier feasible placement retained; ordinary-score optimum unproved."]
+                             if optimization.retained_first else []),
         total_score=score, assignments=assignments, tables=usage,
         score_breakdown=breakdown,
         compromises=[Compromise(rule_id=r, description=f"Penalty from {r}",
@@ -343,7 +347,9 @@ def _core(problem):
         message=("All hard constraints satisfied; split-table count globally minimized."
                  if split_priority and priority_proven else
                  "All hard constraints satisfied; minimum split count unproven."
-                 if split_priority else "All hard constraints satisfied."),
+                 if split_priority else "All hard constraints satisfied.") +
+                 (" Earlier feasible placement retained; ordinary-score optimum unproved."
+                  if optimization.retained_first else ""),
     )
 
 

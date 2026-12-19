@@ -53,6 +53,51 @@ def upper_floor_fixture():
     )
 
 
+def synthetic_230_fixture():
+    """Unrestricted 230-guest regression; not the historical private corpus."""
+    d = upper_floor_fixture()
+    d["guests"] = [
+        guest.model_copy(update={"attributes": {"floor": "upper"} if guest.group_id == "clan" else {}})
+        for guest in d["guests"]
+    ]
+    d["zones"] += [Zone(id="ground", name="Ground")]
+    d["tables"] += [Table(id=f"G{i}", zone_id="ground", capacity=12 if i < 11 else 6)
+                    for i in range(12)]
+    d["guests"] += [
+        Guest(id=f"bottom-{i}-{j}", name=f"Bottom {i} member {j}", group_id=f"bottom-{i}")
+        for i, size in enumerate([8, 4] * 11 + [6]) for j in range(size)
+    ]
+    d["layout"].floors.append(FloorLayout(
+        zone_id="ground", width=2000, height=140,
+        tables=[TableDrawing(table_id=f"G{i}", x=155 * i, y=0, width=120, height=100)
+                for i in range(12)],
+    ))
+    d["config"] = SolverConfig()  # Real default 5-second budget/8 workers.
+    return d
+
+
+def split_quality_rules(engine, *, upper_only=False):
+    if engine == "v1":
+        rules = [
+            Rule(id="split", shape="split_penalty", mode="soft", weight=1),
+            Rule(id="mix", shape="split_mixing_penalty", mode="soft", weight=10),
+        ]
+        if upper_only:
+            rules.append(Rule(id="floor", shape="zone_restriction", mode="hard",
+                              parameters={"attribute": "floor", "value": "upper", "zone": "upper"}))
+    else:
+        rules = [
+            GenericRule(id="split", name="Minimize splits", engine="intra", mechanism="split_term",
+                        mode="soft", polarity="penalty", weight=1),
+            GenericRule(id="mix", name="Avoid mixing split clan", engine="intra", mechanism="split_mixing_term",
+                        mode="soft", polarity="penalty", weight=10),
+        ]
+        if upper_only:
+            rules.append(GenericRule(id="floor", engine="venue", mechanism="placement_by_criterion",
+                                     mode="hard", criterion={"field": "floor", "value": "upper"}, zones=["upper"]))
+    return rules
+
+
 @pytest.mark.parametrize("engine", ["v1", "v2"])
 def test_clan_is_solved_into_three_clean_twelve_chair_tables(engine):
     inputs = upper_floor_fixture()
