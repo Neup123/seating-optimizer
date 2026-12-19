@@ -16,7 +16,15 @@ The total requested solve-time budget is shared by both phases (nominally 40% fo
 
 If phase 1 finds only **FEASIBLE**, the best count is a valid upper bound, but a lower count may exist. The final Plan must never claim lexicographic OPTIMAL, even if phase 2 proves its *restricted* score optimum; it returns FEASIBLE and explains that split priority is unproven. If the first phase finds no placement, the second phase reverts to searching the original hard-feasible model; a successful result must similarly never claim a proven split priority.
 
-This also preserves the distinction between UNKNOWN (search timed out without a feasible plan), INFEASIBLE (proven no hard-feasible arrangement) and FEASIBLE (valid but not proven globally best).
+The first feasible assignment is retained as a fallback and supplied as a native CP-SAT solution hint to phase 2. A hint does not lock any table or alter rule weights. If phase 2 times out without a solution, or returns a feasible assignment with fewer ordinary points than the first, the earlier assignment is returned as **FEASIBLE**, not OPTIMAL. The displayed score is evaluated against the ordinary rule-point expression on the retained assignment, not the first phase's split-count objective. The operator receives an explicit message that the ordinary-score optimum is unproved; the split proof remains accurately qualified.
+
+This preserves the distinction between UNKNOWN (search timed out without any feasible plan in either phase), INFEASIBLE (proven no hard-feasible arrangement) and FEASIBLE (valid but not proven globally best). A timeout does not select unseated guests.
+
+## Bounded starting hint
+
+When the operator enables split-priority scoring, the two solvers can try a deterministic all-guest capacity packing as a CP-SAT starting hint. It orders already permitted split families first by hard-venue admissibility and descending chair demand, then searches for ordinary whole-family placements using bounded best-fit backtracking. The helper does not score a rule, add a constraint, change a rule weight, or produce a plan or choose exclusions. If it cannot pack every guest within the bounds, it supplies no hint. Manual pins/decisions, automatically adjacent split families, lap infants, unsupported hard or staged rules, and very large search inputs skip the hint. CP-SAT remains authoritative for every constraint, objective, and feasibility/optimality claim.
+
+**Synthetic load benchmark:** `PYTHONPATH=src:tests python scripts/benchmark_split_230.py` expands the checked-in 92-person incident subset to 230 guests and 19 tables with 230 chairs. It does not contain the original private incident corpus. The same 5-second/default-eight-worker benchmark timed out (UNKNOWN) before capacity hints; with hints both engines proved OPTIMAL, all 230 guests seated, 36-person clan assigned to three exclusive 12-chair tables, split score −2 and mixing score 0. Representative local runs took 0.640 seconds (v2) and 0.685 seconds (v1), not guaranteed production latency. The original-corpus replay and arbitrary larger events remain outside this synthetic proof.
 
 ## Relation to mixed-table quality
 

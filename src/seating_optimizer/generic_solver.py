@@ -18,8 +18,8 @@ from .generic_cp import Build, add_rule, group_id, resolve_tiers
 from .objective_priority import optimize_with_split_priority
 from .generic_evaluator import score_fixed_plan
 from .generic_rules import (
-    Criterion, GenericRule, criterion_field_state, match_family,
-    split_dominance_warnings,
+    Criterion, GenericRule, criterion_field_state, matches_party,
+    split_dominance_warnings, relation_points,
 )
 from .models import (
     Assignment, Compromise, Model, NotSeatedGroup, Plan, PriorityMark, Problem,
@@ -169,7 +169,7 @@ def _priority_marks(problem, groups, lookup, names):
         else:
             criterion = Criterion.model_validate(rule.criterion)
             selected = [gid for gid, members in groups.items()
-                        if match_family(members, criterion)]
+                        if matches_party(members, criterion)]
         for gid in selected:
             old_grade, sources = graded.get(gid, (0, set()))
             graded[gid] = (max(old_grade, rule.grade), sources | {rule.id})
@@ -262,8 +262,10 @@ def _core(problem):
                          ("intra", "split_term") for rule in problem.rules)
     priority_bits = ([builder.x[gid, j] for gid in builder.split for j in range(builder.n)]
                      if split_priority else [])
-    optimizer, result, priority_proven, _ = optimize_with_split_priority(
+    optimization = optimize_with_split_priority(
         builder.model, builder.terms, priority_bits, problem.config, builder.solver)
+    optimizer, result = optimization.solver, optimization.status
+    priority_proven = optimization.priority_proven
     if result not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         conflicts = []
         if result == cp_model.INFEASIBLE:
@@ -299,12 +301,12 @@ def _core(problem):
         by_id = {r.id: r for r in problem.rules if r.enabled and r.mode == "soft"}
         for rule_id, flag in builder.fallback_by_rule.items():
             if rule_id in by_id:
-                by_rule[rule_id] = by_id[rule_id].weight * optimizer.Value(flag)
+                by_rule[rule_id] = relation_points(by_id[rule_id], optimizer.Value(flag))
         score = sum(by_rule.values())
-    if score != round(optimizer.ObjectiveValue()):
+    if score != optimization.objective_points:
         raise RuntimeError(
             f"v2 objective/report mismatch: reported {score}; optimized "
-            f"{optimizer.ObjectiveValue()} (by rule: {by_rule})"
+            f"{optimization.objective_points} (by rule: {by_rule})"
         )
     assignments = []
     for gid, members in groups.items():
@@ -333,7 +335,9 @@ def _core(problem):
         session_id=problem.session_id,
         status=("optimal" if result == cp_model.OPTIMAL and priority_proven else "feasible"),
         validation_warnings=(["Minimum split count could not be proved within the time limit."]
-                             if split_priority and not priority_proven else []),
+                             if split_priority and not priority_proven else []) +
+                            (["Earlier feasible placement retained; ordinary-score optimum unproved."]
+                             if optimization.retained_first else []),
         total_score=score, assignments=assignments, tables=usage,
         score_breakdown=breakdown,
         compromises=[Compromise(rule_id=r, description=f"Penalty from {r}",
@@ -343,7 +347,9 @@ def _core(problem):
         message=("All hard constraints satisfied; split-table count globally minimized."
                  if split_priority and priority_proven else
                  "All hard constraints satisfied; minimum split count unproven."
-                 if split_priority else "All hard constraints satisfied."),
+                 if split_priority else "All hard constraints satisfied.") +
+                 (" Earlier feasible placement retained; ordinary-score optimum unproved."
+                  if optimization.retained_first else ""),
     )
 
 
@@ -396,7 +402,7 @@ def solve_generic(problem: GenericProblem | Problem) -> GenericPlan:
                             description="Not yet fitted; no operator unseat decision exists.")
              for m in pending or []] if pending_reason else []
         )
-        plan.validation_warnings = warnings
+        plan.validation_warnings = warnings + plan.validation_warnings
         plan.criterion_states = states
         plan.solve_seconds = perf_counter() - start
         return validate_plan_lifecycle(plan)

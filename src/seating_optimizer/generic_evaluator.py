@@ -12,7 +12,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 from .generic_rules import (
     Criterion, GenericRule, compare_value, guest_value, match_family,
-    match_guest, match_table_pattern,
+    match_guest, match_table_pattern, criterion_pairs_for_rule, matches_party, relation_points,
 )
 
 
@@ -68,41 +68,15 @@ def _pair_relation(r: GenericRule, c: FixedContext) -> int:
     a, b = (c.target_group(t) for t in r.targets)
     shared = bool(c.group_tables[a] & c.group_tables[b])
     good = shared if r.relation == "together" else not shared and a != b
-    return r.weight * int(good)
+    return relation_points(r, int(good))
 
 
 def _pairs(r: GenericRule, c: FixedContext, *, within: bool) -> int:
-    selector = Criterion.model_validate(r.criterion)
-    scope = selector.scope or ("within" if within else "all")
-    points = 0
-    for at_table in c.at_table.values():
-        relevant = [g for g in at_table if match_guest(g, selector)]
-        for a, b in combinations(relevant, 2):
-            same_family = c.group_id(a) == c.group_id(b)
-            if scope == "within" and not same_family:
-                continue
-            if scope == "across" and same_family:
-                continue
-            same_value = guest_value(a, selector.field) == guest_value(b, selector.field)
-            if r.polarity == "reward" and same_value:
-                points += r.weight
-            elif r.polarity == "penalty" and not same_value:
-                points -= r.weight
-        if r.polarity == "penalty" and selector.value is not None:
-            # An explicitly selected value penalizes mixing against other
-            # known values, without charging two nonselected guests.
-            others = [
-                g for g in at_table if guest_value(g, selector.field) is not None
-                and not match_guest(g, selector)
-            ]
-            for a in relevant:
-                for b in others:
-                    if scope == "within" and c.group_id(a) != c.group_id(b):
-                        continue
-                    if scope == "across" and c.group_id(a) == c.group_id(b):
-                        continue
-                    points -= r.weight
-    return points
+    count = sum(
+        1 for at_table in c.at_table.values()
+        for _ in criterion_pairs_for_rule(at_table, r, within=within)
+    )
+    return (1 if r.polarity == "reward" else -1) * r.weight * count
 
 
 def _criterion_pairs(r: GenericRule, c: FixedContext) -> int:
@@ -172,7 +146,7 @@ def _property_need(r: GenericRule, c: FixedContext) -> int:
 def _property_fit(r: GenericRule, c: FixedContext) -> int:
     chosen = Criterion.model_validate(r.criterion)
     return r.weight * sum(
-        match_family(members, chosen)
+        matches_party(members, chosen)
         and any(c.has_property(c.table_by_id[tid], r.property)
                 for tid in c.group_tables[gid])
         for gid, members in c.groups.items()
@@ -261,28 +235,12 @@ def hard_violations(guests: Sequence[Any], tables: Sequence[Any],
             if c.group_tables[gid] != {rule.table}:
                 errors.append(rule.display_name)
         elif key in (("intra", "own_attribute_grouping"), ("inter", "criterion_pairs")):
-            criterion = Criterion.model_validate(rule.criterion)
-            scope = criterion.scope or (
-                "within" if key[0] == "intra" else "all")
-            matched = [g for g in guests if match_guest(g, criterion)
-                       and g.id in c.placement]
-            known = [g for g in guests if guest_value(g, criterion.field) is not None
-                     and g.id in c.placement]
-            others = [g for g in known if g.id not in {p.id for p in matched}]
-            if rule.polarity == "penalty" and criterion.value is not None:
-                candidates = ((a, b) for a in matched for b in others)
-            else:
-                candidates = combinations(matched, 2)
-            for a, b in candidates:
-                same_family = c.group_id(a) == c.group_id(b)
-                if scope == "within" and not same_family:
-                    continue
-                if scope == "across" and same_family:
-                    continue
-                same_value = guest_value(a, criterion.field) == guest_value(b, criterion.field)
+            for a, b in criterion_pairs_for_rule(
+                    [g for g in guests if g.id in c.placement], rule,
+                    within=key[0] == "intra"):
                 together = c.placement[a.id] == c.placement[b.id]
-                if (rule.polarity == "reward" and same_value and not together) or (
-                    rule.polarity == "penalty" and not same_value and together
+                if (rule.polarity == "reward" and not together) or (
+                    rule.polarity == "penalty" and together
                 ):
                     errors.append(rule.display_name)
                     break

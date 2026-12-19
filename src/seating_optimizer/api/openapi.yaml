@@ -72,18 +72,19 @@ paths:
       summary: Discover generic engine mechanisms derived from the registry
       responses:
         '200':
-          description: Engine, mechanism and supported modes
+          description: Engine, mechanism, supported modes and allowed scoring polarities
           content:
             application/json:
               schema:
                 type: array
                 items:
                   type: object
-                  required: [engine, mechanism, modes]
+                  required: [engine, mechanism, modes, polarities]
                   properties:
                     engine: {type: string, enum: [intra, inter, venue, stage]}
                     mechanism: {type: string}
                     modes: {type: array, items: {type: string}}
+                    polarities: {type: array, items: {type: string, enum: [reward, penalty]}}
   /v2/plan/status-capabilities:
     get:
       operationId: listPlanStatusCapabilities

@@ -153,7 +153,7 @@ def _legacy_instances():
         ("tiered_placement", "staged", None, {"target": "A", "tiers": [{"zones": ["upper"]}, {"zones": ["ground"]}]}),
         ("zone_companionship", "soft", 2, {"exclude_groups": []}),
     ]
-    assert len(defs) == len(LEGACY_SHAPES) == 13
+    assert len(defs) == len(LEGACY_SHAPES - {"split_mixing_penalty"}) == 13
     defs.extend([deepcopy(defs[i]) for i in (0, 1, 2, 3, 10)])
     return [
         {"id": f"instance-{i}", "name": f"Readable rule {i}",

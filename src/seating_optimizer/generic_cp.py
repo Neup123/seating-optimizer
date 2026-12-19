@@ -13,7 +13,9 @@ from ortools.sat.python import cp_model
 
 from .objective_priority import split_mixing_terms
 from .adjacency import neighbouring_tables
-from .generic_rules import Criterion, GenericRule, compare_value, guest_value, match_family, match_guest
+from .capacity_hint import add_capacity_hint
+from .generic_rules import (Criterion, GenericRule, compare_value, criterion_pairs_for_rule,
+                            guest_value, match_family, match_guest, matches_party, relation_points)
 from .pattern_rules import add_comparison
 from .solver import _zone_companionship_penalties
 from .models import chairs_needed
@@ -43,9 +45,8 @@ class Build:
         # A large family must be compared only with tables that satisfy its
         # HARD venue rules. The unrestricted largest table may be on a floor
         # which is prohibited for that family (same contract as v1).
+        admissible_by_group = {}
         for gid, members in groups.items():
-            if gid in linked or gid in self.split:
-                continue
             admissible = set(range(self.n))
             for rule in problem.rules:
                 if not rule.enabled or rule.mode != "hard":
@@ -53,8 +54,7 @@ class Build:
                 if (rule.engine, rule.mechanism) in {
                         ("venue", "placement_by_criterion"), ("venue", "property_need")}:
                     criterion = Criterion.model_validate(rule.criterion)
-                    applies = (match_family(members, criterion) if criterion.subject == "family"
-                               else any(match_guest(guest, criterion) for guest in members))
+                    applies = matches_party(members, criterion)
                     if not applies:
                         continue
                     if rule.mechanism == "placement_by_criterion":
@@ -70,8 +70,9 @@ class Build:
                         lookup[rule.target] == gid):
                     admissible &= {j for j, table in enumerate(self.tables)
                                    if table.id == rule.table}
+            admissible_by_group[gid] = admissible
             largest = max((self.tables[j].capacity for j in admissible), default=0)
-            if chairs_needed(members) > largest:
+            if gid not in linked and gid not in self.split and chairs_needed(members) > largest:
                 self.split.add(gid)
         self.x = {(gid, j): self.model.NewBoolVar(f"v2:x:{gid}:{j}")
                   for gid in groups for j in range(self.n)}
@@ -113,6 +114,14 @@ class Build:
         self.fallback_by_rule = {}
         self._linked_neighbours()
         self._linked_together_clusters()
+        if self.split and any(
+            r.enabled and r.mechanism == "split_term" for r in problem.rules
+        ) and all(
+            not r.enabled or r.mode == "soft" or (
+                r.mode == "hard" and r.mechanism in ("placement_by_criterion", "property_need"))
+            for r in problem.rules):
+            add_capacity_hint(self.model, groups, self.tables, self.split, admissible_by_group,
+                              problem, self.x, self.guest_at)
 
     def guard(self, rule):
         # A conflict names both stable instance ID and operator-visible name.
@@ -330,78 +339,46 @@ def _pair_term(rule, b, *, within):
     scope = criterion.scope or ("within" if within else "all")
     known = [g for g in b.problem.guests if guest_value(g, field) is not None]
     selected = b.matching(rule.criterion)
-    others = [g for g in known if g.id not in {p.id for p in selected}]
+    selected_ids = {g.id for g in selected}
+    others = [g for g in known if g.id not in selected_ids]
     if rule.mode == "hard":
-        # Hard criterion relations are constraints, never points. This is the
-        # same within/across family split as the soft evaluator.
-        if rule.polarity is None:
-            raise ValueError(f"Rule {rule.display_name}: hard pairs require polarity")
-        candidates = []
-        if rule.polarity == "penalty" and criterion.value is not None:
-            candidates = [(a, other) for a in selected for other in others]
-        else:
-            members = selected if criterion.value is not None else known
-            candidates = list(combinations(members, 2))
         lit = b.guard(rule)
-        for a, other in candidates:
-            if scope == "within" and group_id(a) != group_id(other):
-                continue
-            if scope == "across" and group_id(a) == group_id(other):
-                continue
-            same_value = guest_value(a, field) == guest_value(other, field)
-            if rule.polarity == "reward" and same_value:
-                for j in range(b.n):
+        for a, other in criterion_pairs_for_rule(known, rule, within=within):
+            for j in range(b.n):
+                if rule.polarity == "reward":
                     b.model.Add(b.guest_at[a.id, j] == b.guest_at[other.id, j]).OnlyEnforceIf(lit)
-            elif rule.polarity == "penalty" and not same_value:
-                for j in range(b.n):
+                else:
                     b.model.Add(b.guest_at[a.id, j] + b.guest_at[other.id, j] <= 1).OnlyEnforceIf(lit)
         return
-    categories = defaultdict(list)
-    for guest in selected if criterion.value is not None else known:
-        categories[str(guest_value(guest, field))].append(guest.id)
-
     per_family = defaultdict(list)
     for guest in known:
         per_family[group_id(guest)].append(guest)
     for j in range(b.n):
         def pair_count(members):
-            ids = [g.id for g in members]
-            all_pairs = b.choose(ids, j, rule.id)
+            all_pairs = b.choose([g.id for g in members], j, rule.id)
+            if scope == "all":
+                return all_pairs
             within_pairs = sum(
                 b.choose([g.id for g in members if group_id(g) == gid], j, rule.id)
                 for gid in per_family
             )
-            if scope == "within":
-                return within_pairs
-            if scope == "across":
-                return all_pairs - within_pairs
-            # Omitted B2 scope retains the legacy all-pairs objective (§13.1).
-            return all_pairs
+            return within_pairs if scope == "within" else all_pairs - within_pairs
+
+        def same_count(members):
+            categories = defaultdict(list)
+            for guest in members:
+                categories[guest_value(guest, field)].append(guest)
+            return sum(pair_count(category) for category in categories.values())
 
         if rule.polarity == "reward":
-            contribution = sum(
-                pair_count([g for g in (selected if criterion.value is not None else known)
-                            if str(guest_value(g, field)) == val])
-                for val in categories
-            )
-            b.terms.append(rule.weight * contribution)
-        elif criterion.value is not None:
-            selected_ids = [g.id for g in selected]
-            others_ids = [g.id for g in others]
-            all_pairs = b.product(selected_ids, others_ids, j, rule.id)
-            inner = sum(b.product(
-                [g.id for g in selected if group_id(g) == gid],
-                [g.id for g in others if group_id(g) == gid], j, rule.id)
-                for gid in per_family)
-            count = inner if scope == "within" else (
-                all_pairs - inner if scope == "across" else all_pairs)
-            b.terms.append(-rule.weight * count)
+            b.terms.append(rule.weight * same_count(selected))
         else:
-            all_pairs = pair_count(known)
-            same_pairs = sum(pair_count(
-                [g for g in known if str(guest_value(g, field)) == val])
-                for val in categories)
-            b.terms.append(-rule.weight * (all_pairs - same_pairs))
+            # All unlike pairs minus pairs of exclusively nonselected guests.
+            # This includes selected-selected guests of DIFFERENT values, as
+            # well as selected-other pairs, without O(guests² × tables) flags.
+            count = (pair_count(known) - same_count(known)
+                     - pair_count(others) + same_count(others))
+            b.terms.append(-rule.weight * count)
 
 
 def _own_attribute_grouping(rule, b):
@@ -420,13 +397,13 @@ def _pair_relation(rule, b):
         if rule.mode == "hard":
             b.model.Add(active == 1).OnlyEnforceIf(b.guard(rule))
         else:
-            b.terms.append(rule.weight * active)
+            b.terms.append(relation_points(rule, active))
         return
     if a == other:
         if rule.mode == "hard" and not together:
             b.model.Add(0 == 1).OnlyEnforceIf(b.guard(rule))
-        elif rule.mode == "soft" and together:
-            b.terms.append(rule.weight)
+        elif rule.mode == "soft":
+            b.terms.append(relation_points(rule, int(together)))
         return
     overlap = []
     for j in range(b.n):
@@ -439,7 +416,7 @@ def _pair_relation(rule, b):
         # Together means a shared table; apart means no shared table.
         b.model.Add(same == int(together)).OnlyEnforceIf(b.guard(rule))
     else:
-        b.terms.append(rule.weight * (same if together else 1 - same))
+        b.terms.append(relation_points(rule, same if together else 1 - same))
 
 
 def _placement_by_criterion(rule, b):
@@ -479,7 +456,7 @@ def _property_need(rule, b):
 def _property_fit(rule, b):
     criterion = Criterion.model_validate(rule.criterion)
     for gid, members in b.groups.items():
-        if not match_family(members, criterion):
+        if not matches_party(members, criterion):
             continue
         choices = [b.x[gid, j] for j, table in enumerate(b.tables)
                    if b.has_property(table, rule.property)]

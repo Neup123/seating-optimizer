@@ -22,14 +22,51 @@ Keep an original copy of the registration CSV/XLSX outside the browser. Each row
 5. Validate the complete layout. If geometry fails, repair the referenced table; do not proceed on an invalid map.
 6. Export a standalone layout/configuration JSON as a reusable backup rather than relying only on local browser storage.
 
-## 3. Considerations and scoring
+## 3. Create and prioritize rules
 
-1. Open **Rules**. Choose the **Relation** (engine) and then **Mechanism**. Click the plus button to add an instance.
-2. Use the compact list to enable/disable instances, read name and effect, and expand a rule to edit its details. The actual operative rule record is submitted to the API; it is never evaluated by browser JavaScript.
-3. Set hard restrictions only for mandatory requirements (e.g., floor accessibility). Set soft preferences with weights. Large soft weights may dominate other ordinary preferences; avoid claiming absolute priority when its implementation does not enforce it.
-4. For a rule referring to a specific family, choose/check the actual current party, not an outdated spreadsheet row number. Review every saved rule after the guest list changes.
-5. For attributes or table properties, use observed values when available and verify exact spelling of any custom value.
-6. Disable a rule to retain its configuration without applying it. Removing an instance deletes its definition from the current plan.
+Start with an empty rule list and create only the considerations relevant to this
+event. Table capacities and the integrity of registered parties remain enforced;
+the software does not invent preferences for you.
+
+1. Open **Rules**, choose **Applies to** and **Rule type**, and add a rule.
+   For a table occupancy pattern, choose **Table composition**. New rules
+   are inactive drafts so a suggested field, family or table is never applied
+   without your approval.
+2. Expand the rule to edit its name, scope, condition, targets and effect.
+   Choose actual imported values or explicit custom values. For table patterns,
+   add multiple conditions to require them together (AND).
+3. Choose a **hard** requirement only when no plan violating it is acceptable.
+   For a soft rule, choose its available reward/penalty direction and relative
+   point weight. The scoring unit matters: a per-pair reward can fire many
+   times, while a per-table condition may fire only a few times.
+   For a named pair a reward pays when the relationship is fulfilled; a penalty
+   charges when it is unmet. When a together-linked set cannot fit at one table,
+   the existing adjacency exception may seat whole constituent families at
+   connected neighbouring tables. A criterion-pair reward counts selected
+   same-value pairs; a penalty counts differing-value pairs with at least one
+   selected guest, excluding unknown attribute values. A guest-based family
+   fit or priority selector applies when any member matches.
+   The light/normal/strong weights are presets, not absolute ranking guarantees.
+   The split penalty, placement tiers and low-priority marks have the special
+   semantics described in [scoring principles](scoring-principles.md).
+4. Enable the rule when its settings are correct. To reuse its structure for a
+   different condition or family, duplicate it and review the new inactive
+   draft before enabling it. Disabling preserves its configuration but excludes
+   its score and constraints from solving.
+5. Check every named family, criterion and table property after replacing guest
+   data or venue configuration. Never assume a previous spreadsheet row is still
+   the same party.
+6. Optimize directly from Rules or the seating-plan screen. The seating plan's
+   score breakdown reports each applied soft rule's contribution, and the Rules
+   screen displays those results. After a draft or configuration change, an old
+   result is not proof of the effect of your updated rules. Optimize again and
+   compare the placement and contributions; use the table/people/floor views to
+   verify the result, not just the total number of points.
+
+A rule can affect the seating but does not choose who is not seated. Capacity
+shortages and conflicting hard rules require a human decision, never implicit
+exclusion. The rule engine and fixed-plan evaluator are the source of truth
+for all scores.
 
 ## 4. Optimize and inspect
 

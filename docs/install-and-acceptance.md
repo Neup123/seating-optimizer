@@ -38,7 +38,7 @@ Run the following on the candidate commit before using it with actual guest info
 
 ```sh
 python -m pytest -v -s
-npm install --no-audit --no-fund
+npm ci --no-audit --no-fund
 npm run test:ui
 npx playwright install chromium
 npm run test:browser
@@ -54,9 +54,10 @@ curl --fail http://127.0.0.1:8000/openapi.yaml
 For release acceptance, record these results:
 
 - [ ] Python unit tests pass on supported Python versions, including imported guest/group sizes, hard constraints, reasons, rule scoring and exports.
-- [ ] Node/jsdom UI tests pass. The current JavaScript dependency lockfile is not yet enforced (issue #98).
+- [ ] Node/jsdom UI tests pass. Use the committed lockfile via npm ci.
 - [ ] Playwright tests pass against live FastAPI and actual Chromium, including import, venue/rules and plan/print workflow.
 - [ ] Manually test an event-sized **synthetic** guest list: import and correct mappings, create/validate venue geometry, add/change rule instances, solve, inspect infeasible and feasible messages, review a pending family, reassign, print, reload and restore session.
+- [ ] Run `npx playwright test tests/browser/rules_workflow.spec.mjs`: author a named-pair preference competing with language grouping, optimize and inspect exact rule contributions, adjust weight and prove the seating changes, reload persisted rules, and exercise combined table conditions at a narrow viewport. Screenshots are taken from the actual application. These synthetic tests do not establish that a specific live event's rule weights are appropriate.
 - [ ] Run the [venue editor acceptance](venue-editor.md): direct desktop/touch drag, inline label and ID double-click, Escape cancel, dashed-line persistence/removal, and room validation. The browser test produces desktop/mobile screenshots in test-results.
 - [ ] Confirm that no raw internal IDs replace operator-facing labels in the important screens.
 - [ ] Test the user interface with a keyboard and at narrow viewport width; ongoing gaps are documented in #91–#96.

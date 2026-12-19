@@ -8,6 +8,7 @@ from time import perf_counter
 from ortools.sat.python import cp_model
 
 from .objective_priority import optimize_with_split_priority, split_mixing_terms
+from .capacity_hint import add_capacity_hint
 from .adjacency import together_clusters, neighbouring_tables, largest_connected_capacity
 from .display import counted, distinct_party_name, party_name_for
 from .models import (Assignment, Compromise, NotSeatedGroup, PatternMatch, Plan,
@@ -799,8 +800,14 @@ def _solve_core(problem: Problem) -> Plan:
     split_priority = any(r.shape == "split_penalty" for r in problem.rules)
     priority_bits = ([x[gid, j] for gid in split_groups for j in range(n)]
                      if split_priority else [])
-    solver, status, priority_proven, _ = optimize_with_split_priority(
-        model, terms, priority_bits, problem.config)
+    if priority_bits and all(
+            r.mode == "soft" or (r.mode == "hard" and r.shape in ("zone_restriction", "table_property_need"))
+            for r in problem.rules):
+        add_capacity_hint(model, groups, tables, split_groups, admissible_by_group,
+                          problem, x, guest_at)
+    optimization = optimize_with_split_priority(model, terms, priority_bits, problem.config)
+    solver, status = optimization.solver, optimization.status
+    priority_proven = optimization.priority_proven
     elapsed = perf_counter() - start
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         conflicts = []
@@ -1293,8 +1300,8 @@ def _solve_core(problem: Problem) -> Plan:
         for j, t in enumerate(tables)
     ]
     calculated = sum(item.points for item in breakdown)
-    if calculated != round(solver.ObjectiveValue()):
-        raise RuntimeError(f"Score breakdown mismatch: {calculated} vs {solver.ObjectiveValue()}")
+    if calculated != optimization.objective_points:
+        raise RuntimeError(f"Score breakdown mismatch: {calculated} vs {optimization.objective_points}")
     return Plan(session_id=problem.session_id,
                 status=("optimal" if status == cp_model.OPTIMAL and priority_proven else "feasible"),
                 total_score=calculated, assignments=assignments,
@@ -1304,7 +1311,9 @@ def _solve_core(problem: Problem) -> Plan:
                 message=("All hard constraints satisfied. Split-table count is globally minimal "
                          "under the active split rule." if split_priority and priority_proven else
                          "All hard constraints satisfied; split priority is unproven within this time limit."
-                         if split_priority else "All hard constraints satisfied."))
+                         if split_priority else "All hard constraints satisfied.") +
+                         (" Earlier feasible placement retained; ordinary-score optimum unproved."
+                          if optimization.retained_first else ""))
 
 
 def _priority_marks(problem: Problem, groups: dict, lookup: dict) -> list[PriorityMark]:

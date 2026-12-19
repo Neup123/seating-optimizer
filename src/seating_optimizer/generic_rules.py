@@ -199,6 +199,45 @@ def match_family(members: Sequence[Any], criterion: Criterion | Mapping[str, Any
     return c.value is None or compare_value(value, c.op, c.value)
 
 
+def matches_party(members: Sequence[Any], criterion: Criterion) -> bool:
+    """A family selector matches the aggregate; a guest selector matches any member."""
+    return (match_family(members, criterion) if criterion.subject == "family"
+            else any(match_guest(member, criterion) for member in members))
+
+
+def criterion_pairs_for_rule(guests: Sequence[Any], rule: "GenericRule", *, within: bool):
+    """Yield the relevant same-value reward or unlike-value penalty pairs.
+
+    A multivalue selection is a filter, not an assertion that all selected
+    values are identical. In penalty mode, every unlike-value pair with at
+    least one selected guest is counted exactly once; unobserved values
+    never score. Hard constraints use this same classification.
+    """
+    criterion = Criterion.model_validate(rule.criterion)
+    scope = criterion.scope or ("within" if within else "all")
+    known = [g for g in guests if guest_value(g, criterion.field) is not None]
+    selected = {g.id for g in known if match_guest(g, criterion)}
+    for a, b in combinations(known, 2):
+        same_family = guest_value(a, "party") == guest_value(b, "party")
+        if (scope == "within" and not same_family) or (scope == "across" and same_family):
+            continue
+        same_value = guest_value(a, criterion.field) == guest_value(b, criterion.field)
+        if rule.polarity == "reward":
+            if same_value and a.id in selected and b.id in selected:
+                yield a, b
+        elif not same_value and (a.id in selected or b.id in selected):
+            yield a, b
+
+
+def relation_points(rule: "GenericRule", fulfilled):
+    """Signed score for one explicit together/apart relation.
+
+    A reward pays for fulfillment; a penalty charges nonfulfillment.
+    Both integers and CP-SAT linear expressions use this equation.
+    """
+    return rule.weight * (fulfilled if rule.polarity == "reward" else fulfilled - 1)
+
+
 @dataclass(frozen=True)
 class CriterionFieldState:
     field: str
@@ -336,6 +375,8 @@ class GenericRule(BaseModel):
         if self.mechanism in ("criterion_pairs", "own_attribute_grouping"):
             if Criterion.model_validate(self.criterion).subject != "guest":
                 raise ValueError("Pair grouping requires a guest criterion")
+            if self.polarity is None:
+                raise ValueError("Pair grouping requires explicit polarity")
             # None means historical B2 all-pairs / A3 within-family behavior.
             # Explicit within/across have their literal pair-filter meaning.
         if self.mechanism == "pair_relation" and (
@@ -351,6 +392,15 @@ class GenericRule(BaseModel):
             (self.selector == "criterion" and self.criterion is None)
         ):
             raise ValueError("Priority mark needs a direct target or criterion")
+        if self.mechanism in ("placement_by_criterion", "property_need"):
+            if Criterion.model_validate(self.criterion).subject not in ("guest", "family"):
+                raise ValueError("Placement rules require a guest or family criterion")
+        if self.mechanism == "property_fit":
+            if Criterion.model_validate(self.criterion).subject not in ("guest", "family"):
+                raise ValueError("Property fit requires a guest or family criterion")
+        if self.mechanism == "priority_mark" and self.selector == "criterion":
+            if Criterion.model_validate(self.criterion).subject not in ("guest", "family"):
+                raise ValueError("Criterion priority marks require a guest or family criterion")
         if self.mechanism == "table_pattern" and not self.conditions:
             raise ValueError("Table pattern requires conditions")
         if self.mechanism in ("property_need", "property_fit") and not self.property:
@@ -370,7 +420,10 @@ class GenericRule(BaseModel):
 
 def mechanism_catalog() -> list[dict[str, Any]]:
     """Feature catalog is derived from evaluators' mechanism identities."""
-    return [{"engine": engine, "mechanism": mechanism, "modes": list(modes)}
+    return [{"engine": engine, "mechanism": mechanism, "modes": list(modes),
+             "polarities": ([SCORING_POLARITY[engine, mechanism]]
+                            if (engine, mechanism) in SCORING_POLARITY else
+                            ["reward", "penalty"] if "soft" in modes else [])}
             for engine, mechanisms in ENGINES.items()
             for mechanism, modes in mechanisms.items()]
 

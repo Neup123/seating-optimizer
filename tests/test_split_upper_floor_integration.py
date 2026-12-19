@@ -1,10 +1,9 @@
 """Integrated 92-person upper-floor fixture from the original 230-guest finding.
 
 Unlike candidate-score fixtures this leaves the 36-person clan unpinned and
-asks both solver engines to place it. The 56 other upper-floor guests are
-pinned to their known, arithmetically feasible four-table packing. This is
-a deterministic subset regression, NOT a replay of the missing 230-person
-production input or a whole-event performance benchmark.
+asks both solver engines to place it and all 56 other upper-floor guests,
+without pins. This is a deterministic subset regression, NOT a replay of
+the missing 230-person production input or a whole-event performance benchmark.
 """
 from __future__ import annotations
 
@@ -27,16 +26,13 @@ def upper_floor_fixture():
     ]
     sizes = [8, 4, 2, 7, 7, 5, 5, 4, 5, 5, 4]
     # 8+4+2, 7+7, 5+5+4 and 5+5+4 each fill one 14-chair table.
-    tables_for_parties = ["U1"] * 3 + ["U2"] * 2 + ["U3"] * 3 + ["U4"] * 3
-    locks = {}
-    for index, (size, table_id) in enumerate(zip(sizes, tables_for_parties)):
+    for index, size in enumerate(sizes):
         for member in range(size):
             guest_id = f"other-{index}-{member}"
             guests.append(
                 Guest(id=guest_id, name=f"Other {index} member {member}",
                       group_id=f"other-{index}")
             )
-            locks[guest_id] = table_id
 
     layout = VenueLayout(floors=[
         FloorLayout(
@@ -52,9 +48,54 @@ def upper_floor_fixture():
         session_id="upper-92-integration",
         zones=[Zone(id="upper", name="Upper")],
         tables=tables, layout=layout, guests=guests,
-        locked_guest_tables=locks, splittable_groups=["clan"],
+        splittable_groups=["clan"],
         config=SolverConfig(time_limit_seconds=12, workers=1, random_seed=42),
     )
+
+
+def synthetic_230_fixture():
+    """Unrestricted 230-guest regression; not the historical private corpus."""
+    d = upper_floor_fixture()
+    d["guests"] = [
+        guest.model_copy(update={"attributes": {"floor": "upper"} if guest.group_id == "clan" else {}})
+        for guest in d["guests"]
+    ]
+    d["zones"] += [Zone(id="ground", name="Ground")]
+    d["tables"] += [Table(id=f"G{i}", zone_id="ground", capacity=12 if i < 11 else 6)
+                    for i in range(12)]
+    d["guests"] += [
+        Guest(id=f"bottom-{i}-{j}", name=f"Bottom {i} member {j}", group_id=f"bottom-{i}")
+        for i, size in enumerate([8, 4] * 11 + [6]) for j in range(size)
+    ]
+    d["layout"].floors.append(FloorLayout(
+        zone_id="ground", width=2000, height=140,
+        tables=[TableDrawing(table_id=f"G{i}", x=155 * i, y=0, width=120, height=100)
+                for i in range(12)],
+    ))
+    d["config"] = SolverConfig()  # Real default 5-second budget/8 workers.
+    return d
+
+
+def split_quality_rules(engine, *, upper_only=False):
+    if engine == "v1":
+        rules = [
+            Rule(id="split", shape="split_penalty", mode="soft", weight=1),
+            Rule(id="mix", shape="split_mixing_penalty", mode="soft", weight=10),
+        ]
+        if upper_only:
+            rules.append(Rule(id="floor", shape="zone_restriction", mode="hard",
+                              parameters={"attribute": "floor", "value": "upper", "zone": "upper"}))
+    else:
+        rules = [
+            GenericRule(id="split", name="Minimize splits", engine="intra", mechanism="split_term",
+                        mode="soft", polarity="penalty", weight=1),
+            GenericRule(id="mix", name="Avoid mixing split clan", engine="intra", mechanism="split_mixing_term",
+                        mode="soft", polarity="penalty", weight=10),
+        ]
+        if upper_only:
+            rules.append(GenericRule(id="floor", engine="venue", mechanism="placement_by_criterion",
+                                     mode="hard", criterion={"field": "floor", "value": "upper"}, zones=["upper"]))
+    return rules
 
 
 @pytest.mark.parametrize("engine", ["v1", "v2"])
