@@ -64,6 +64,30 @@ async function pair(page, index, left, right, weight) {
   await page.locator("#rule-enabled-" + index).check();
 }
 
+test("a newly created rule stays inactive across reload and is not scored before explicit enablement", async ({page},info) => {
+  await page.setViewportSize({width:1600,height:1000});
+  await setup(page);
+  await addRule(page,"inter","pair_relation");
+  await expect(page.locator("#rule-enabled-0")).not.toBeChecked();
+  await expect(page.locator(".rules-list .pill")).toHaveText("0 active · 1 inactive");
+  await expect(page.locator("#notice")).toContainText("Added inactive draft:");
+  await shot(page,info,"00-new-rule-inactive");
+  await page.reload();
+  await page.locator("#nav-rules").click();
+  await expect(page.locator("#rule-enabled-0")).not.toBeChecked();
+  const draft = await optimize(page);
+  expect(draft.submitted.rules).toHaveLength(1);
+  expect(draft.submitted.rules[0].enabled).toBe(false);
+  expect(draft.plan.score_breakdown).toEqual([]);
+  await page.locator("#nav-rules").click();
+  await page.locator("#rule-enabled-0").check();
+  await expect(page.locator(".rules-list .pill")).toHaveText("1 active · 0 inactive");
+  await expect(page.locator("#notice")).toHaveText("Enabled Place two families together / apart.");
+  const active = await optimize(page);
+  expect(active.submitted.rules[0].enabled).toBe(true);
+  expect(active.plan.score_breakdown.map(r=>r.points)).toEqual([5]);
+});
+
 test("authored rules compete, changing a weight changes real seating without selecting exclusions", async ({page}, info) => {
   await page.setViewportSize({width:1600,height:1000});
   const errors = [];
@@ -77,6 +101,8 @@ test("authored rules compete, changing a weight changes real seating without sel
   await page.locator("#criterion-field").selectOption("language");
   await page.locator("#criterion-value").selectOption("null");
   await page.locator("#rule-enabled-1").check();
+  await expect(page.locator("#notice")).toHaveText("Enabled Connect matching people.");
+  await expect(page.locator(".rules-list .pill")).toHaveText("2 active · 0 inactive");
   await shot(page,info,"01-author-rules");
   const first = await optimize(page);
   expect(first.submitted.rules).toHaveLength(2);
@@ -112,12 +138,21 @@ test("mobile rule editor supports explicit composing and prioritizing without ho
   await page.setViewportSize({width:390,height:844});
   await setup(page);
   await pair(page,0,"Alice","Bob",25);
-  await addRule(page,"inter","table_pattern");
+  await addRule(page,"table","table_pattern");
   await expect(page.locator("#rule-enabled-1")).not.toBeChecked();
+  await expect(page.locator(".rules-list .pill")).toHaveText("1 active · 1 inactive");
+  await expect(page.locator("#notice")).toContainText("Added inactive draft: Table occupancy pattern.");
+  await expect(page.locator("#new-rule-engine")).toHaveValue("table");
+  await expect(page.locator("#new-rule-engine option:checked")).toHaveText("Table composition");
+  await expect(page.locator("#new-rule-mechanism")).toHaveValue("table_pattern");
+  await expect(page.locator(".rule-accordion").nth(1).locator(".badge")).toHaveText("Table composition");
+  await shot(page,info,"05-mobile-new-rule-inactive");
   await page.getByRole("button",{name:"Add table condition"}).click();
   await expect(page.getByText("Table fact",{exact:true})).toHaveCount(2);
   await page.locator("#rule-weight-1").selectOption("5");
   await page.locator("#rule-enabled-1").check();
+  await expect(page.locator("#notice")).toHaveText("Enabled Table occupancy pattern.");
+  await expect(page.locator(".rules-list .pill")).toHaveText("2 active · 0 inactive");
   await expect(page.locator(".rule-accordion")).toHaveCount(2);
   const fit = await page.evaluate(() => ({
     actual: document.documentElement.scrollWidth,
@@ -125,7 +160,13 @@ test("mobile rule editor supports explicit composing and prioritizing without ho
   }));
   expect(fit.actual).toBeLessThanOrEqual(fit.viewport + 2);
   await shot(page,info,"05-mobile-composition");
+  await page.reload();
+  await page.locator("#nav-rules").click();
+  await expect(page.locator("#new-rule-engine")).toHaveValue("table");
+  await expect(page.locator("#new-rule-mechanism")).toHaveValue("table_pattern");
   const result = await optimize(page);
+  expect(result.submitted.rules[1].engine).toBe("inter");
+  expect(result.submitted.rules[1].mechanism).toBe("table_pattern");
   expect(result.submitted.rules[1].conditions).toHaveLength(2);
   await shot(page,info,"06-mobile-plan");
 });

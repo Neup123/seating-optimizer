@@ -2,8 +2,13 @@
  * This module only constructs rule data; all validation and scoring belong to the API.
  */
 const OPS = ["==", "!=", "<", "<=", ">", ">=", "in"];
-const ENGINE_NAMES = {intra:"Within a family", inter:"Between people / families",
-  venue:"Venue & placement", stage:"Priority order"};
+const CATEGORY_NAMES = {intra:"Within a family", inter:"Between people / families",
+  table:"Table composition", venue:"Venue & placement", stage:"Priority order"};
+// The editor groups mechanisms by what the operator is describing. A table
+// pattern is a table-wide condition, even though its API scoring engine is inter.
+function ruleCategory(rule) {
+  return rule.engine==="inter" && rule.mechanism==="table_pattern" ? "table" : rule.engine;
+}
 const POLARITY_LABELS = {reward:"Reward",penalty:"Penalty"};
 const HARD_PAIR_POLARITY = new Set(["criterion_pairs","own_attribute_grouping"]);
 const HARD_POLARITY_LABELS = {reward:"Require matching pairs together",penalty:"Forbid unwanted mixing"};
@@ -480,21 +485,26 @@ export function renderGenericRules(state, actions) {
   const builder=node("section","card rule-creation");
   builder.append(node("h2","","Create a rule"));
   const frame=node("div","new-rule-form compact-frame");
-  if(!state.ruleEngine)state.ruleEngine="intra";
-  const engines=Object.entries(ENGINE_NAMES).filter(([engine])=>catalog.some(c=>c.engine===engine));
-  const mechanisms=catalog.filter(c=>c.engine===state.ruleEngine);
+  const categories=Object.entries(CATEGORY_NAMES).filter(([category])=>catalog.some(c=>ruleCategory(c)===category));
+  // Restore older sessions whose builder selection was stored as the engine
+  // (inter/table_pattern). Rule data itself is never rewritten or reclassified.
+  const selected=catalog.find(c=>c.mechanism===state.ruleMechanism &&
+    (c.engine===state.ruleEngine || ruleCategory(c)===state.ruleEngine));
+  if(selected)state.ruleEngine=ruleCategory(selected);
+  if(!categories.some(([category])=>category===state.ruleEngine))state.ruleEngine=categories[0]?.[0];
+  const mechanisms=catalog.filter(c=>ruleCategory(c)===state.ruleEngine);
   if(!mechanisms.some(m=>m.mechanism===state.ruleMechanism))
     state.ruleMechanism=mechanisms[0]?.mechanism;
-  frame.append(line(pick("Applies to",engines.map(([id,title])=>[id,title]),
+  frame.append(line(pick("Applies to",categories,
     state.ruleEngine,value=>{state.ruleEngine=value;state.ruleMechanism="";changed(false);},
     "new-rule-engine"),pick("Rule type",mechanisms.map(m=>[m.mechanism,LABELS[m.mechanism]||m.mechanism]),
     state.ruleMechanism,value=>{state.ruleMechanism=value;changed(false);},"new-rule-mechanism"),
     button("＋ Add rule","Add this rule as an inactive draft",()=>{
-      const spec=catalog.find(m=>m.engine===state.ruleEngine && m.mechanism===state.ruleMechanism);
+      const spec=catalog.find(m=>ruleCategory(m)===state.ruleEngine && m.mechanism===state.ruleMechanism);
       if(!spec)return;
       const newRule=createGenericRule(spec,state);
       state.rules.push(newRule);state.expandedRuleId=newRule.id;state.ruleQuery="";
-      changed(false);announce("Added "+newRule.name+". Configure the rule, then enable it.");
+      changed(false);announce("Added inactive draft: "+newRule.name+". Configure the rule, then enable it.");
     },"primary small","add-rule")));
   builder.append(frame);outer.append(builder);
   if(optimize) {
@@ -568,7 +578,8 @@ export function renderGenericRules(state, actions) {
     const headline=node("div","rule-headline");
     headline.append(node("strong","",rule.name || "Unnamed consideration"),
       node("span","rule-summary",summary(rule,state)));
-    const badge=node("span","badge",ENGINE_NAMES[rule.engine]||rule.engine);
+    const category=ruleCategory(rule);
+    const badge=node("span","badge",CATEGORY_NAMES[category]||category);
     const weightText=rule.mode==="soft"?((rule.polarity==="penalty"?"−":"+")+rule.weight+" pts"):MODE_LABELS[rule.mode]||rule.mode;
     const weight=node("span","rule-weight-label",weightText);
     const issue=incompleteRule(rule,state,spec);
@@ -595,6 +606,7 @@ export function renderGenericRules(state, actions) {
     checkbox.addEventListener("change",()=>{
       if(checkbox.checked && issue) {checkbox.checked=false;announce(issue,true);return;}
       rule.enabled=checkbox.checked;changed();
+      announce((rule.enabled?"Enabled ":"Disabled ")+rule.name+".");
     });
     switchLabel.append(checkbox);
     const remove=button("🗑","Remove "+rule.name,()=>{

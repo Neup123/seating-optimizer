@@ -186,13 +186,13 @@ function chooseMechanism(app,$,dom,engine,mechanism) {
   setValue($("#new-rule-mechanism"),mechanism,dom.window);
   click($("#add-rule"));
 }
-test("new rule builder exposes real four-engine mechanism registry without a legacy shape selector",async()=>{
+test("new rule builder groups the engine registry by operator-facing categories without a legacy shape selector",async()=>{
   const {app,dom,$,$$}=await setup();
   seed(app);app.show("rules");
   assert.equal($("#new-rule-shape"),null);
   assert.equal($("#rule-id-0"),null);
   const engines=[...$("#new-rule-engine").options].map(o=>o.value);
-  assert.deepEqual(engines,["intra","inter","venue","stage"]);
+  assert.deepEqual(engines,["intra","inter","table","venue","stage"]);
   chooseMechanism(app,$,dom,"intra","split_term");
   assert.equal(app.state.rules.length,1);
   assert.deepEqual([app.state.rules[0].engine,app.state.rules[0].mechanism,app.state.rules[0].weight],
@@ -200,16 +200,22 @@ test("new rule builder exposes real four-engine mechanism registry without a leg
   assert.match($(".rule-accordion-head").textContent,/Keep a family together/);
   assert.equal($$(".rule-accordion").length,1);
   assert.equal($$(".rule-accordion-body").length,1);
+  assert.equal(app.state.rules[0].enabled,false);
+  assert.equal($("#rule-enabled-0").checked,false);
 });
 test("all thirteen generic mechanisms are instances rather than retired closed shapes",async()=>{
   const {app,dom,$,$$}=await setup();seed(app);
-  for(const spec of catalog)chooseMechanism(app,$,dom,spec.engine,spec.mechanism);
+  for(const spec of catalog)chooseMechanism(app,$,dom,
+    spec.mechanism==="table_pattern"?"table":spec.engine,spec.mechanism);
   assert.equal(app.state.rules.length,catalog.length);
   assert.equal($$(".rule-accordion").length,catalog.length);
   assert.equal($$(".rule-accordion-body").length,1);
   assert.equal(app.state.rules.some(rule=>rule.shape==="capacity"),false);
   assert.equal(app.state.rules.some(rule=>Object.hasOwn(rule,"shape")),false);
   assert.ok(app.state.rules.every(rule=>rule.id.startsWith("rule-")));
+  assert.ok(app.state.rules.every(rule=>rule.enabled===false));
+  assert.deepEqual(app.state.rules.map(({engine,mechanism})=>({engine,mechanism})),
+    catalog.map(({engine,mechanism})=>({engine,mechanism})));
   const generated=new Set(app.state.rules.map(rule=>rule.id));
   assert.equal(generated.size,catalog.length);
 });
@@ -278,7 +284,7 @@ test("priority mark is mode mark and tiered preferences use same accordion workf
 });
 test("table pattern count clauses are data, and count() accepts a nested criterion",async()=>{
   const {app,dom,$}=await setup();seed(app);
-  chooseMechanism(app,$,dom,"inter","table_pattern");
+  chooseMechanism(app,$,dom,"table","table_pattern");
   assert.equal(app.state.rules[0].conditions[0].fact,"empty_seats");
   click($('[aria-label="Add table condition"]'));
   assert.equal(app.state.rules[0].conditions.length,2);
@@ -287,6 +293,35 @@ test("table pattern count clauses are data, and count() accepts a nested criteri
   assert.equal(app.state.rules[0].conditions[0].fact,"count");
   assert.equal(app.state.rules[0].conditions[0].criterion.subject,"guest");
   assert.ok($("#criterion-field"));
+});
+test("old table-pattern builder selection is restored as table composition and toggle notices match actual activity",async()=>{
+  const {app,dom,$}=await setup();seed(app);
+  // Previously persisted builder selection used the server engine.
+  app.state.ruleEngine="inter";app.state.ruleMechanism="table_pattern";
+  app.show("rules");
+  assert.equal($("#new-rule-engine").value,"table");
+  assert.equal($("#new-rule-mechanism").value,"table_pattern");
+  click($("#add-rule"));
+  assert.equal(app.state.rules[0].engine,"inter");
+  assert.equal(app.state.rules[0].mechanism,"table_pattern");
+  assert.equal(app.state.rules[0].enabled,false);
+  assert.equal($("#rule-enabled-0").checked,false);
+  assert.match($(".rules-list .pill").textContent,/^0 active · 1 inactive$/);
+  assert.match($("#notice").textContent,/Added inactive draft: Table occupancy pattern/);
+  assert.equal($(".rule-accordion-head .badge").textContent,"Table composition");
+  assert.equal($("#new-rule-engine").value,"table");
+  assert.equal($("#new-rule-mechanism").value,"table_pattern");
+  click($("#rule-enabled-0"));
+  assert.equal(app.state.rules[0].enabled,true);
+  assert.match($(".rules-list .pill").textContent,/^1 active · 0 inactive$/);
+  assert.equal($("#notice").textContent,"Enabled Table occupancy pattern.");
+  click($("#rule-enabled-0"));
+  assert.equal(app.state.rules[0].enabled,false);
+  assert.match($(".rules-list .pill").textContent,/^0 active · 1 inactive$/);
+  assert.equal($("#notice").textContent,"Disabled Table occupancy pattern.");
+  setValue($("#new-rule-engine"),"inter",dom.window);
+  assert.equal($("#new-rule-engine").value,"inter");
+  assert.ok(![...$("#new-rule-mechanism").options].some(o=>o.value==="table_pattern"));
 });
 test("table property vocabulary is shared between rules and the venue editor",async()=>{
   const {app,dom,$}=await setup();seed(app);

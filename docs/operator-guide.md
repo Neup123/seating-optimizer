@@ -28,7 +28,8 @@ Start with an empty rule list and create only the considerations relevant to thi
 event. Table capacities and the integrity of registered parties remain enforced;
 the software does not invent preferences for you.
 
-1. Open **Rules**, choose a relation and mechanism, and add a rule. New rules
+1. Open **Rules**, choose **Applies to** and **Rule type**, and add a rule.
+   For a table occupancy pattern, choose **Table composition**. New rules
    are inactive drafts so a suggested field, family or table is never applied
    without your approval.
 2. Expand the rule to edit its name, scope, condition, targets and effect.
