@@ -239,7 +239,7 @@ def render_table_cards_pdf(plan: Plan, *, cards_per_page: int = 1) -> bytes:
             entries = [line for group in groups for line in party_lines(group, totals)]
             if not entries:
                 entries = ["No assigned groups"]
-            for fontsize in range(16, 9, -1):
+            for fontsize in range(18, 9, -1):
                 try:
                     lines = [line for entry in entries for line in
                              _wrap_card(entry, font, fontsize, width - 70)]
@@ -297,7 +297,7 @@ def render_table_cards_pdf(plan: Plan, *, cards_per_page: int = 1) -> bytes:
                 entries = ["No assigned groups"]
             available_width = cell_width - 50
             start_y = cell_height - 76
-            for fontsize in range(16 if cards_per_page == 2 else 14, 9, -1):
+            for fontsize in range(18 if cards_per_page == 2 else 16, 9, -1):
                 try:
                     lines = [line for entry in entries for line in
                              _wrap_card(entry, font, fontsize, available_width)]

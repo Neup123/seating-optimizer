@@ -743,7 +743,7 @@ export function renderGenericRules(state, actions) {
         copy.id=newRuleId(state);copy.name=rule.name+" (copy)";copy.enabled=false;
         delete copy.legacy_source;
         state.rules.splice(index+1,0,copy);state.expandedRuleId=copy.id;state.ruleQuery="";
-        changed(false);announce("Duplicated "+rule.name+" as an inactive draft. "+ruleCounts(state.rules)+".");
+        changed(false);announce("Duplicated "+rule.name+" as an inactive draft.");
       },"secondary small","duplicate-rule-"+index));
       body.append(tools);
       item.append(body);

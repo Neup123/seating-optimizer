@@ -150,7 +150,8 @@ test("230 guests: operator venue, rules, solve, move, overflow, export and reloa
   await loc(page,"duplicate-rule-0").click();
   await expect(loc(page,"rule-enabled-1")).not.toBeChecked();
   const counts="1 active · 1 inactive";
-  await expect(loc(page,"notice")).toContainText(counts);
+  await expect(loc(page,"notice")).toContainText("as an inactive draft.");
+  await expect(loc(page,"notice")).not.toContainText(counts);
   await expect(page.locator(".stats .pill").nth(2)).toContainText(counts);
   await expect(page.locator(".rules-list .pill")).toHaveText(counts);
   await pairedShot(page,info,"03-duplicate-rule",{anchor:"notice"});
