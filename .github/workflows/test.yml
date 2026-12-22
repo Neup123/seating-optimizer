@@ -50,6 +50,32 @@ jobs:
         run: npx playwright install --with-deps chromium
       - name: Run 120-guest browser golden test against live FastAPI
         run: npm run test:browser
+      - name: Record screenshot inventory and verify review captures
+        if: always()
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import struct
+          root = Path("test-results")
+          root.mkdir(exist_ok=True)
+          rows = ["path\twidth\theight"]
+          review = set()
+          for image in sorted(root.rglob("*.png")):
+              with image.open("rb") as stream:
+                  header = stream.read(24)
+              if header[:8] != b"\x89PNG\r\n\x1a\n" or header[12:16] != b"IHDR":
+                  raise ValueError(f"Invalid PNG: {image}")
+              width, height = struct.unpack(">II", header[16:24])
+              rows.append(f"{image.relative_to(root)}\t{width}\t{height}")
+              if image.parent.name.startswith("event230-"):
+                  assert width >= 1600, f"Review capture too narrow: {image}"
+                  review.add(image.name)
+          (root / "screenshot-inventory.tsv").write_text("\n".join(rows) + "\n")
+          required = {f"{device}-{surface}.png"
+                      for device in ("desktop", "mobile")
+                      for surface in ("03-duplicate-rule", "10-print-cards")}
+          assert required <= review, f"Missing review captures: {required - review}"
+          PY
       - name: Preserve Phase 3 browser screenshots and traces
         if: always()
         uses: actions/upload-artifact@v4
@@ -58,6 +84,7 @@ jobs:
           path: |
             test-results/**/*.png
             test-results/**/*.zip
+            test-results/screenshot-inventory.tsv
           if-no-files-found: ignore
           retention-days: 14
 
