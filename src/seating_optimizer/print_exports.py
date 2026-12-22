@@ -230,16 +230,16 @@ def render_table_cards_pdf(plan: Plan, *, cards_per_page: int = 1) -> bytes:
             doc.setTitle(f"Table cards — {plan.session_id}")
             doc.setLineWidth(1)
             doc.roundRect(14, 14, width - 28, height - 28, 8)
-            doc.setFont(font, 18)
+            doc.setFont(font, 24)
             doc.drawCentredString(width / 2, height - 43, f"Table {table.table_id}")
-            doc.setFont(font, 10)
+            doc.setFont(font, 12)
             doc.drawCentredString(width / 2, height - 59,
                                   f"Zone {table.zone_id} | {table.occupied}/{table.capacity} chairs")
             groups = cards[table.table_id]
             entries = [line for group in groups for line in party_lines(group, totals)]
             if not entries:
                 entries = ["No assigned groups"]
-            for fontsize in (11.0, 10.0, 9.0, 8.0, 7.0, 6.0, 5.0):
+            for fontsize in range(16, 9, -1):
                 try:
                     lines = [line for entry in entries for line in
                              _wrap_card(entry, font, fontsize, width - 70)]
@@ -248,7 +248,7 @@ def render_table_cards_pdf(plan: Plan, *, cards_per_page: int = 1) -> bytes:
                 if len(lines) * fontsize * 1.3 <= height - 95:
                     break
             else:
-                raise ValueError(f"Table {table.table_id} has too much text for one printable card")
+                raise ValueError(f"Table {table.table_id} has too much text for one printable card at 10pt or larger")
             doc.setFont(font, fontsize)
             start_y = height - 85
             for line in lines:
@@ -256,7 +256,6 @@ def render_table_cards_pdf(plan: Plan, *, cards_per_page: int = 1) -> bytes:
                 start_y -= fontsize * 1.3
             doc.showPage()
     else:
-        # Keep the previous A5 drawing path untouched for cards_per_page=1.
         # Two landscape A5 signs fit on portrait A4; four smaller cards
         # occupy an A4 landscape 2 x 2 cutting grid.
         cols = 1 if cards_per_page == 2 else 2
@@ -287,9 +286,9 @@ def render_table_cards_pdf(plan: Plan, *, cards_per_page: int = 1) -> bytes:
             doc.setLineWidth(0.9)
             doc.roundRect(10, 10, cell_width - 20, cell_height - 20, 5)
             center_x = cell_width / 2
-            doc.setFont(font, 18 if cards_per_page == 2 else 15)
+            doc.setFont(font, 24 if cards_per_page == 2 else 20)
             doc.drawCentredString(center_x, cell_height - 39, f"Table {table.table_id}")
-            doc.setFont(font, 10 if cards_per_page == 2 else 9)
+            doc.setFont(font, 12 if cards_per_page == 2 else 11)
             doc.drawCentredString(center_x, cell_height - 56,
                                   f"Zone {table.zone_id} | {table.occupied}/{table.capacity} chairs")
             groups = cards[table.table_id]
@@ -298,7 +297,7 @@ def render_table_cards_pdf(plan: Plan, *, cards_per_page: int = 1) -> bytes:
                 entries = ["No assigned groups"]
             available_width = cell_width - 50
             start_y = cell_height - 76
-            for fontsize in (11.0, 10.0, 9.0, 8.0, 7.0, 6.0):
+            for fontsize in range(16 if cards_per_page == 2 else 14, 9, -1):
                 try:
                     lines = [line for entry in entries for line in
                              _wrap_card(entry, font, fontsize, available_width)]
@@ -307,7 +306,7 @@ def render_table_cards_pdf(plan: Plan, *, cards_per_page: int = 1) -> bytes:
                 if len(lines) * fontsize * 1.3 <= start_y - 22:
                     break
             else:
-                raise ValueError(f"Table {table.table_id} has too much text for {cards_per_page} cards per page")
+                raise ValueError(f"Table {table.table_id} has too much text for {cards_per_page} cards per page at 10pt or larger. Choose fewer cards per page.")
             doc.setFont(font, fontsize)
             for line in lines:
                 doc.drawString(25, start_y, line)

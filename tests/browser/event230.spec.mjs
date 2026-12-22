@@ -1,3 +1,4 @@
+import {execFileSync} from "node:child_process";
 import {test, expect} from "@playwright/test";
 
 // Full Chromium supports the native PDF viewer; the default headless shell does not.
@@ -133,6 +134,10 @@ test("230 guests: operator venue, rules, solve, move, overflow, export and reloa
   await loc(page,"rule-enabled-0").check();
   await loc(page,"duplicate-rule-0").click();
   await expect(loc(page,"rule-enabled-1")).not.toBeChecked();
+  const counts="1 active · 1 inactive";
+  await expect(loc(page,"notice")).toContainText(counts);
+  await expect(page.locator(".stats .pill").nth(2)).toContainText(counts);
+  await expect(page.locator(".rules-list .pill")).toHaveText(counts);
   await expect(loc(page,"rule-polarity-1")).toHaveValue("reward");
   await loc(page,"delete-rule-1").click();await loc(page,"cancel-rule-delete-1").click();
   await expect(page.locator(".rule-accordion")).toHaveCount(2);
@@ -172,8 +177,26 @@ test("230 guests: operator venue, rules, solve, move, overflow, export and reloa
   await expect(loc(page,"list-preview")).toHaveAttribute("srcdoc",/Family 001/);
   await shot(page,info,"07-overflow");
   for(const format of ["people","groups-table","cards","floor"]){
+    const cards=format==="cards"?page.waitForResponse(r=>r.url().includes("/exports/table-cards/pdf")):null;
     await loc(page,"print-format").selectOption(format);
-    if(format==="cards")await waitForPdfPaint(page,"cards-preview");
+    if(cards){
+      const response=await cards;
+      expect(response.ok()).toBe(true);
+      const sizes=execFileSync("python",["-c",`
+from io import BytesIO
+from sys import stdin
+from pypdf import PdfReader
+
+sizes = []
+def record(text, _matrix, _text_matrix, _font, size):
+    if "Family " in text:
+        sizes.append(size)
+PdfReader(BytesIO(stdin.buffer.read())).pages[0].extract_text(visitor_text=record)
+print(min(sizes))
+`],{input:await response.body(),encoding:"utf8"});
+      expect(Number(sizes.trim())).toBeGreaterThanOrEqual(14);
+      await waitForPdfPaint(page,"cards-preview");
+    }
     else if(format==="floor")await waitForPdfPaint(page,"floor-preview");
     else await expect(loc(page,"list-preview")).toHaveAttribute("srcdoc",/<table>/);
     await shot(page,info,"08-print-"+format);

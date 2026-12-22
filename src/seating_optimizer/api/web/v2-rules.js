@@ -476,12 +476,15 @@ function mechanismFields(rule,state,changed) {
   }
   return region;
 }
+export function ruleCounts(rules) {
+  const active = rules.filter(rule => rule.enabled !== false).length;
+  return active + " active · " + (rules.length - active) + " inactive";
+}
 export function renderGenericRules(state, actions) {
   const {changed,announce,optimize,viewPlan,hasCurrentScore=false}=actions;
   const outer=node("div","rules-v2");
   const catalog=Array.isArray(state.catalog)?state.catalog:[];
   if(!catalog.length) return node("p","problem","The v2 rule catalog is unavailable. Retry loading.");
-  const activeCount=state.rules.filter(r=>r.enabled!==false).length;
   const builder=node("section","card rule-creation");
   builder.append(node("h2","","Create a rule"));
   const frame=node("div","new-rule-form compact-frame");
@@ -529,7 +532,7 @@ export function renderGenericRules(state, actions) {
     outer.append(status);
   }
   const list=node("section","rules-list");
-  list.append(line(node("h2","","Your rules"),node("span","pill",activeCount+" active · "+(state.rules.length-activeCount)+" inactive")));
+  list.append(line(node("h2","","Your rules"),node("span","pill",ruleCounts(state.rules))));
   if (state.rules.length) {
     const search=node("input");search.type="search";search.id="rule-search";
     search.placeholder="Find a rule";search.setAttribute("aria-label","Filter rules");
@@ -631,6 +634,7 @@ export function renderGenericRules(state, actions) {
           state.pendingRuleDeleteId=null;
           if(open)state.expandedRuleId=null;
           changed(rule.enabled!==false);
+          announce("Removed "+rule.name+". "+ruleCounts(state.rules)+".");
         },"danger small icon-button","confirm-rule-delete-"+index),
         button("×","Cancel removal",()=>{
           state.pendingRuleDeleteId=null;changed(false);
@@ -698,7 +702,7 @@ export function renderGenericRules(state, actions) {
         copy.id=newRuleId(state);copy.name=rule.name+" (copy)";copy.enabled=false;
         delete copy.legacy_source;
         state.rules.splice(index+1,0,copy);state.expandedRuleId=copy.id;state.ruleQuery="";
-        changed(false);announce("Duplicated "+rule.name+" as an inactive draft.");
+        changed(false);announce("Duplicated "+rule.name+" as an inactive draft. "+ruleCounts(state.rules)+".");
       },"secondary small","duplicate-rule-"+index));
       body.append(tools);
       item.append(body);
