@@ -8,6 +8,7 @@ from seating_optimizer import (
     Table, TableDrawing, VenueLayout, Zone, migrate_instance, solve, solve_generic,
 )
 from seating_optimizer.split_quality import DEFAULT_SPLIT_TERMS
+from test_split_upper_floor_integration import upper_floor_fixture
 
 
 def clan_case():
@@ -133,22 +134,36 @@ def test_quality_requires_one_valid_configuration_per_term_on_both_apis():
 
 
 @pytest.mark.parametrize("engine", ["v1", "v2"])
-def test_original_36_guest_clan_fits_three_unmixed_tables(engine):
-    """Reproduce the original seven-table, 92-chair upper-floor case."""
-    inputs, constraints = clan_case()
-    original = {f"U{i}" for i in range(1, 8)}
-    inputs["tables"] = [t for t in inputs["tables"] if t.id in original]
-    inputs["zones"] = [z for z in inputs["zones"] if z.id == "upper"]
-    floor = inputs["layout"].floors[0]
-    inputs["layout"] = VenueLayout(floors=[floor.model_copy(update={
-        "tables": [t for t in floor.tables if t.table_id in original],
-    })])
-    inputs["splittable_groups"] = ["clan"]
+@pytest.mark.parametrize(
+    "capacity_priority, mixing_priority, mixing_polarity, capacity_points, mixed_points",
+    [
+        pytest.param(2, 3, "penalty", 42, -1, id="default-order"),
+        pytest.param(3, 2, "penalty", 36, 0, id="mixing-first"),
+        pytest.param(2, 3, "reward", 42, 2, id="mixing-reward"),
+    ],
+)
+def test_original_36_guest_clan_respects_configured_preference(
+    engine, capacity_priority, mixing_priority, mixing_polarity, capacity_points, mixed_points,
+):
+    """The seven-table, 92-chair case trades table size against mixing."""
     terms = [term.model_dump() for term in DEFAULT_SPLIT_TERMS]
-    plan = run(engine, inputs, [constraints[0], quality_rule(terms)])
+    terms[1]["priority"] = capacity_priority
+    terms[2].update(priority=mixing_priority, polarity=mixing_polarity)
+
+    plan = run(engine, upper_floor_fixture(), [quality_rule(terms)])
     assert plan.status == "optimal", plan.message
     clan_tables = {a.table_id for a in plan.assignments if a.group_id == "clan"}
-    assert clan_tables == {"U5", "U6", "U7"}
-    assert not any(a.table_id in clan_tables for a in plan.assignments if a.group_id != "clan")
+    if capacity_points == 42:
+        assert clan_tables in ({"U1", "U2", "U3"}, {"U2", "U3", "U4"})
+    else:
+        assert clan_tables == {"U5", "U6", "U7"}
+
+    other_tables = {a.table_id for a in plan.assignments if a.group_id != "clan"}
+    assert len(clan_tables & other_tables) == abs(mixed_points)
     assert sum(len(a.guest_ids) for a in plan.assignments) == 92
     assert not plan.not_seated
+    score, = plan.score_breakdown
+    assert score.terms == {
+        "extra_portions": -2, "portion_capacity": capacity_points, "mixed_portions": mixed_points,
+    }
+    assert plan.total_score == score.points == -2 + capacity_points + mixed_points
