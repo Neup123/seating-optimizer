@@ -130,3 +130,25 @@ def test_quality_requires_one_valid_configuration_per_term_on_both_apis():
     with pytest.raises(ValueError, match="one term each"):
         GenericRule(id="duplicate", engine="intra", mechanism="split_quality",
                     mode="soft", split_terms=terms)
+
+
+@pytest.mark.parametrize("engine", ["v1", "v2"])
+def test_original_36_guest_clan_fits_three_unmixed_tables(engine):
+    """Reproduce the original seven-table, 92-chair upper-floor case."""
+    inputs, constraints = clan_case()
+    original = {f"U{i}" for i in range(1, 8)}
+    inputs["tables"] = [t for t in inputs["tables"] if t.id in original]
+    inputs["zones"] = [z for z in inputs["zones"] if z.id == "upper"]
+    floor = inputs["layout"].floors[0]
+    inputs["layout"] = VenueLayout(floors=[floor.model_copy(update={
+        "tables": [t for t in floor.tables if t.table_id in original],
+    })])
+    inputs["splittable_groups"] = ["clan"]
+    terms = [term.model_dump() for term in DEFAULT_SPLIT_TERMS]
+    plan = run(engine, inputs, [constraints[0], quality_rule(terms)])
+    assert plan.status == "optimal", plan.message
+    clan_tables = {a.table_id for a in plan.assignments if a.group_id == "clan"}
+    assert clan_tables == {"U5", "U6", "U7"}
+    assert not any(a.table_id in clan_tables for a in plan.assignments if a.group_id != "clan")
+    assert sum(len(a.guest_ids) for a in plan.assignments) == 92
+    assert not plan.not_seated
