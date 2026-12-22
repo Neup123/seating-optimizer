@@ -22,16 +22,31 @@ async function waitForPdfPaint(page, id){
       const canvas=document.createElement("canvas");
       canvas.width=img.width;canvas.height=img.height;
       const ctx=canvas.getContext("2d");ctx.drawImage(img,0,0);
-      const x=Math.floor(img.width*.25),y=Math.floor(img.height*.15);
-      const w=Math.floor(img.width*.65),h=Math.floor(img.height*.75);
-      const {data}=ctx.getImageData(x,y,w,h);
-      let paper=0,ink=0;
-      for(let i=0;i<data.length;i+=4){
-        const [r,g,b]=[data[i],data[i+1],data[i+2]];
-        if(r>245&&g>245&&b>245)paper++;
-        if(r<100&&g<100&&b<100)ink++;
+      // At DSF 2 the native viewer can occupy only the upper-left
+      // portion of the iframe. Find actual white page runs, then
+      // count dark marks embedded between white pixels on each run.
+      const y0=Math.floor(img.height*.10);
+      const w=img.width,h=img.height-y0;
+      const {data}=ctx.getImageData(0,y0,w,h);
+      const white=i=>data[i]>245&&data[i+1]>245&&data[i+2]>245;
+      const dark=i=>data[i]<150&&data[i+1]<150&&data[i+2]<150;
+      let pageRows=0,marks=0;
+      for(let y=0;y<h;y++){
+        let first=-1,last=-1,whites=0;
+        for(let x=0;x<w;x++){
+          if(white(4*(y*w+x))){
+            if(first<0)first=x;
+            last=x;whites++;
+          }
+        }
+        if(whites<Math.max(30,w*.07))continue;
+        pageRows++;
+        for(let x=first+4;x<last-4;x++){
+          const i=4*(y*w+x);
+          if(dark(i)&&white(i-16)&&white(i+16))marks++;
+        }
       }
-      return paper>w*h*.15&&ink>w*h*.001;
+      return pageRows>Math.max(15,h*.08)&&marks>=12;
     },png.toString("base64"));
   },{timeout:30000,message:"Native PDF preview must paint paper and document marks"}).toBe(true); } catch(error) {
     await test.info().attach(id+"-paint-failure",{body:await page.screenshot(),contentType:"image/png"});
