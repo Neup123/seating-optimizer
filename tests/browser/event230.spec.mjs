@@ -58,6 +58,8 @@ test("230 guests: operator venue, rules, solve, move, overflow, export and reloa
   const firstRow=page.locator('form[data-table-id="T01"]').locator("..");
   if(!(await firstRow.evaluate(n=>n.open)))await firstRow.locator("summary").click();
   await loc(page,"table-T01-name").fill("Window table");await loc(page,"table-T01-name").blur();
+  await expect(loc(page,"notice")).toContainText("Saved and validated table T01");
+  await expect(firstRow.locator("summary")).toContainText("Window table");
   const shape=page.locator('#map-editor-svg [data-table-id="T01"] rect').first();
   await shape.scrollIntoViewIfNeeded();
   const b=await shape.boundingBox(),oldX=await shape.getAttribute("x");
