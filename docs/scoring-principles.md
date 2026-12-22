@@ -116,6 +116,15 @@ datum. The authored split weight is never silently recalibrated: validation
 warns when a conservative bound for the ordinary-points pool approaches
 or exceeds it, leaving the numeric decision with the operator.
 
+The **Family split quality** rule combines three operator-configured terms.
+Its defaults penalize each extra table portion first, reward the combined
+capacity of the adjacent portion tables second, and penalize each portion
+table shared with another family third. Each term has its own effect, point
+weight, and priority. Terms at the same priority are added together and
+ranked ahead of ordinary weighted points. The report shows the points from
+each term. Capacity points apply when all portions form a connected set
+of drawn tables. An operator can still direct a split across separate tables.
+
 ## 6. Mixing is criterion-born
 
 There is **no context-free mixing penalty**, and none may be built. A

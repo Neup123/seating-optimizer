@@ -14,7 +14,7 @@ from .generic_rules import GenericRule
 LEGACY_SHAPES = frozenset({
     "attribute_grouping", "zone_restriction", "table_property_need", "pair",
     "capacity", "fill_efficiency", "pin", "global_pattern", "split_penalty",
-    "split_mixing_penalty", "small_group_priority", "low_priority", "tiered_placement", "zone_companionship",
+    "split_quality", "split_mixing_penalty", "small_group_priority", "low_priority", "tiered_placement", "zone_companionship",
 })
 
 
@@ -42,6 +42,7 @@ def _derived_name(data: Mapping[str, Any]) -> str:
         "locked_assignment": "Lock a family to a table",
         "table_pattern": "Table occupancy pattern",
         "split_term": "Keep a family together",
+        "split_quality": "Family split quality",
         "split_mixing_term": "Avoid mixed tables for split families",
         "property_fit": "Reward a matching table property",
         "priority_mark": "Mark a family's seating priority",
@@ -115,6 +116,8 @@ def migrate_instance(rule: Any) -> GenericRule | None:
     elif shape == "split_penalty":
         data = dict(engine="intra", mechanism="split_term",
                     polarity="penalty", unit="per additional table")
+    elif shape == "split_quality":
+        data = dict(engine="intra", mechanism="split_quality", split_terms=p.get("terms"))
     elif shape == "split_mixing_penalty":
         data = dict(engine="intra", mechanism="split_mixing_term",
                     polarity="penalty", unit="per other group sharing a split family table")

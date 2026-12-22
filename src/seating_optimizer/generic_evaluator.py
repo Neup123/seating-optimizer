@@ -10,6 +10,8 @@ from collections import defaultdict
 from itertools import combinations
 from typing import Any, Callable, Mapping, Sequence
 
+from .adjacency import neighbouring_tables
+from .split_quality import fixed_split_quality, split_terms
 from .generic_rules import (
     Criterion, GenericRule, compare_value, guest_value, match_family,
     match_guest, match_table_pattern, criterion_pairs_for_rule, matches_party, relation_points,
@@ -18,9 +20,10 @@ from .generic_rules import (
 
 class FixedContext:
     def __init__(self, guests: Sequence[Any], tables: Sequence[Any],
-                 guest_tables: Mapping[str, str]):
+                 guest_tables: Mapping[str, str], layout=None):
         self.guests = guests
         self.tables = tables
+        self.layout = layout
         self.table_by_id = {t.id: t for t in tables}
         if set(guest_tables) - {g.id for g in guests}:
             raise ValueError("Placement refers to unknown guests")
@@ -90,6 +93,14 @@ def _own_attribute_grouping(r: GenericRule, c: FixedContext) -> int:
 def _split_term(r: GenericRule, c: FixedContext) -> int:
     return -r.weight * sum(max(0, len(places) - 1)
                            for places in c.group_tables.values())
+
+
+def _split_quality(r: GenericRule, c: FixedContext) -> int:
+    graph = neighbouring_tables(c.layout, c.tables)
+    neighbours = {table.id: {c.tables[j].id for j in graph[i]}
+                  for i, table in enumerate(c.tables)}
+    return sum(fixed_split_quality(split_terms(r.split_terms), c.group_tables,
+                                  {t.id: t.capacity for t in c.tables}, neighbours).values())
 
 
 def _split_mixing_term(r: GenericRule, c: FixedContext) -> int:
@@ -167,6 +178,7 @@ def _no_points(r: GenericRule, c: FixedContext) -> int:
 
 SCORERS: dict[tuple[str, str], Callable[[GenericRule, FixedContext], int]] = {
     ("intra", "split_term"): _split_term,
+    ("intra", "split_quality"): _split_quality,
     ("intra", "split_mixing_term"): _split_mixing_term,
     ("intra", "own_attribute_grouping"): _own_attribute_grouping,
     ("inter", "pair_relation"): _pair_relation,
@@ -185,9 +197,9 @@ SCORERS: dict[tuple[str, str], Callable[[GenericRule, FixedContext], int]] = {
 
 def score_fixed_plan(guests: Sequence[Any], tables: Sequence[Any],
                      guest_tables: Mapping[str, str],
-                     rules: Sequence[GenericRule]) -> tuple[int, dict[str, int]]:
+                     rules: Sequence[GenericRule], *, layout=None) -> tuple[int, dict[str, int]]:
     """One breakdown entry per enabled scoring instance; never hidden points."""
-    c = FixedContext(guests, tables, guest_tables)
+    c = FixedContext(guests, tables, guest_tables, layout)
     lines = {}
     for rule in rules:
         if not rule.enabled or rule.mode != "soft":

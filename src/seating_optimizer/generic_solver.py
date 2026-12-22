@@ -263,7 +263,8 @@ def _core(problem):
     priority_bits = ([builder.x[gid, j] for gid in builder.split for j in range(builder.n)]
                      if split_priority else [])
     optimization = optimize_with_split_priority(
-        builder.model, builder.terms, priority_bits, problem.config, builder.solver)
+        builder.model, builder.terms, priority_bits, problem.config, builder.solver,
+        ranked_terms=builder.quality_stages)
     optimizer, result = optimization.solver, optimization.status
     priority_proven = optimization.priority_proven
     if result not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
@@ -293,7 +294,8 @@ def _core(problem):
             next(j for j in range(builder.n) if optimizer.Value(builder.guest_at[g.id, j]))
         ].id for g in problem.guests
     }
-    score, by_rule = score_fixed_plan(problem.guests, builder.tables, mapping, problem.rules)
+    score, by_rule = score_fixed_plan(
+        problem.guests, builder.tables, mapping, problem.rules, layout=problem.layout)
     # A together-linked cluster that cannot fit one table may satisfy a
     # named pair using the legacy connected-adjacent-table exception. The
     # optimized Boolean is the authoritative B1 evaluator for that case.
@@ -323,8 +325,13 @@ def _core(problem):
             ))
     # The v2 score breakdown is exact. A plan-wide score must not be presented
     # as though it were earned by any single guest or family.
-    breakdown = [ScoreItem(rule_id=rule_id, points=value)
-                 for rule_id, value in by_rule.items()]
+    breakdown = [
+        ScoreItem(rule_id=rule_id, points=value, terms={
+            metric: optimizer.Value(expression)
+            for metric, expression in builder.quality_points.get(rule_id, {}).items()
+        })
+        for rule_id, value in by_rule.items()
+    ]
     usage = []
     for table in builder.tables:
         occupied = sum(g.requires_chair and mapping[g.id] == table.id for g in problem.guests)
@@ -334,7 +341,9 @@ def _core(problem):
     return GenericPlan(
         session_id=problem.session_id,
         status=("optimal" if result == cp_model.OPTIMAL and priority_proven else "feasible"),
-        validation_warnings=(["Minimum split count could not be proved within the time limit."]
+        validation_warnings=(["Split quality priorities could not be proved within the time limit."]
+                             if builder.quality_stages and not priority_proven else
+                             ["Minimum split count could not be proved within the time limit."]
                              if split_priority and not priority_proven else []) +
                             (["Earlier feasible placement retained; ordinary-score optimum unproved."]
                              if optimization.retained_first else []),
@@ -344,7 +353,11 @@ def _core(problem):
                                 lost_points=-points)
                      for r, points in by_rule.items() if points < 0],
         layout=problem.layout, solve_seconds=perf_counter()-start,
-        message=("All hard constraints satisfied; split-table count globally minimized."
+        message=("All hard constraints satisfied; split quality priorities optimized."
+                 if builder.quality_stages and priority_proven else
+                 "All hard constraints satisfied; split quality priorities unproven."
+                 if builder.quality_stages else
+                 "All hard constraints satisfied; split-table count globally minimized."
                  if split_priority and priority_proven else
                  "All hard constraints satisfied; minimum split count unproven."
                  if split_priority else "All hard constraints satisfied.") +

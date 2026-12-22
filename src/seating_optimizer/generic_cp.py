@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from ortools.sat.python import cp_model
 
 from .objective_priority import split_mixing_terms
+from .split_quality import add_split_quality, split_quality_expressions, split_terms
 from .adjacency import neighbouring_tables
 from .capacity_hint import add_capacity_hint
 from .generic_rules import (Criterion, GenericRule, compare_value, criterion_pairs_for_rule,
@@ -34,8 +35,11 @@ class Build:
         self.tables = problem.tables
         self.n = len(self.tables)
         self.ids = list(groups)
-        self.split = set(problem.splittable_groups)
-        self.split.update(i.group_id for i in problem.manual_instructions if i.allow_split)
+        self.explicit_split = set(problem.splittable_groups) | {
+            i.group_id for i in problem.manual_instructions if i.allow_split
+        }
+        self.split = self.explicit_split.copy()
+        self.neighbours = neighbouring_tables(problem.layout, self.tables)
         linked = {
             lookup[target] for rule in problem.rules
             if rule.enabled and (rule.engine, rule.mechanism) == ("inter", "pair_relation")
@@ -108,6 +112,9 @@ class Build:
             self.model.Add(self.seats[j] <= table.capacity)
         self.assumptions = {}
         self.terms = []
+        self.quality_stages = defaultdict(list)
+        self.quality_points = {}
+        self.quality_metrics = None
         self._counts = {}
         self._choose = {}
         self._products = {}
@@ -115,7 +122,7 @@ class Build:
         self._linked_neighbours()
         self._linked_together_clusters()
         if self.split and any(
-            r.enabled and r.mechanism == "split_term" for r in problem.rules
+            r.enabled and r.mechanism in ("split_term", "split_quality") for r in problem.rules
         ) and all(
             not r.enabled or r.mode == "soft" or (
                 r.mode == "hard" and r.mechanism in ("placement_by_criterion", "property_need"))
@@ -189,11 +196,7 @@ class Build:
     def _linked_neighbours(self):
         # Oversized parties may be split only into a connected cluster of
         # nearby drawn tables. An explicit operator split is unrestricted.
-        explicit = set(self.problem.splittable_groups) | {
-            i.group_id for i in self.problem.manual_instructions if i.allow_split
-        }
-        neighbours = neighbouring_tables(self.problem.layout, self.tables)
-        for gid in sorted(self.split - explicit):
+        for gid in sorted(self.split - self.explicit_split):
             # Directed rank tree: exact connected occupancy on the same floor.
             n = self.n
             roots = {j: self.model.NewBoolVar(f"v2:root:{gid}:{j}") for j in range(n)}
@@ -202,7 +205,7 @@ class Build:
             for j in range(n):
                 self.model.Add(roots[j] <= self.x[gid, j])
                 self.model.Add(ranks[j] == 0).OnlyEnforceIf(roots[j])
-            for i, adjacent in neighbours.items():
+            for i, adjacent in self.neighbours.items():
                 for j in adjacent:
                     edge = self.model.NewBoolVar(f"v2:edge:{gid}:{i}:{j}")
                     incoming[j].append(edge)
@@ -241,7 +244,7 @@ class Build:
         clusters = defaultdict(list)
         for gid in self.groups:
             clusters[find(gid)].append(gid)
-        adjacent = neighbouring_tables(self.problem.layout, self.tables)
+        adjacent = self.neighbours
         max_table = max(t.capacity for t in self.tables)
         for cluster_index, members in enumerate(clusters.values()):
             matching = [r for r in together_rules
@@ -317,6 +320,14 @@ def _no_builder(rule, b):
 def _split_term(rule, b):
     for gid in b.split:
         b.terms.append(-rule.weight * (sum(b.x[gid, j] for j in range(b.n)) - 1))
+
+
+def _split_quality(rule, b):
+    if b.quality_metrics is None:
+        b.quality_metrics = split_quality_expressions(
+            b.model, b.split, b.ids, b.tables, b.x, b.neighbours, b.explicit_split)
+    b.quality_points[rule.id] = add_split_quality(
+        split_terms(rule.split_terms), b.quality_metrics, b.terms, b.quality_stages)
 
 
 def _split_mixing_term(rule, b):
@@ -507,6 +518,7 @@ def _companionship(rule, b):
 
 BUILDERS = {
     ("intra", "split_term"): _split_term,
+    ("intra", "split_quality"): _split_quality,
     ("intra", "split_mixing_term"): _split_mixing_term,
     ("intra", "own_attribute_grouping"): _own_attribute_grouping,
     ("inter", "pair_relation"): _pair_relation,

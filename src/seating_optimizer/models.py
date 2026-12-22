@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from .pattern_rules import validate_pattern
 from .room_geometry import validate_outline, rectangle_inside
+from .split_quality import split_terms
 
 
 class Model(BaseModel):
@@ -205,7 +206,7 @@ def chairs_needed(members: list[Guest]) -> int:
     return sum(guest.requires_chair for guest in members)
 
 
-Shape = Literal["attribute_grouping", "zone_restriction", "table_property_need", "pair", "capacity", "fill_efficiency", "pin", "global_pattern", "split_penalty", "split_mixing_penalty", "small_group_priority", "low_priority", "tiered_placement", "zone_companionship"]
+Shape = Literal["attribute_grouping", "zone_restriction", "table_property_need", "pair", "capacity", "fill_efficiency", "pin", "global_pattern", "split_penalty", "split_quality", "split_mixing_penalty", "small_group_priority", "low_priority", "tiered_placement", "zone_companionship"]
 
 
 class Rule(Model):
@@ -252,7 +253,11 @@ class Rule(Model):
                         raise ValueError(f"Tier {index} repeats a location")
         elif self.mode == "staged":
             raise ValueError("Staged mode is reserved for tiered placement")
-        if self.mode == "soft" and (self.weight is None or self.weight < 1):
+        if self.shape == "split_quality":
+            if self.mode != "soft" or self.weight is not None or set(self.parameters) != {"terms"}:
+                raise ValueError("Split quality is a soft rule with term-level settings")
+            split_terms(self.parameters["terms"])
+        elif self.mode == "soft" and (self.weight is None or self.weight < 1):
             raise ValueError("Soft rules must carry a positive integer weight")
         if self.mode in {"hard", "mark"} and self.weight is not None:
             raise ValueError("Hard and marking rules must not carry a weight")
@@ -416,6 +421,7 @@ class Assignment(Model):
 class ScoreItem(Model):
     rule_id: str
     points: int
+    terms: dict[str, int] = Field(default_factory=dict)
 
 
 class PatternMatch(Model):

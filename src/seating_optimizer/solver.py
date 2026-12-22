@@ -8,6 +8,7 @@ from time import perf_counter
 from ortools.sat.python import cp_model
 
 from .objective_priority import optimize_with_split_priority, split_mixing_terms
+from .split_quality import add_split_quality, fixed_split_quality, split_quality_expressions, split_terms
 from .capacity_hint import add_capacity_hint
 from .adjacency import together_clusters, neighbouring_tables, largest_connected_capacity
 from .display import counted, distinct_party_name, party_name_for
@@ -581,6 +582,11 @@ def _solve_core(problem: Problem) -> Plan:
             model.Add(guest_at[member.id, j] == 1)
 
     terms = []
+    quality_stages = defaultdict(list)
+    quality_metrics = None
+    if any(r.shape == "split_quality" for r in problem.rules):
+        quality_metrics = split_quality_expressions(
+            model, split_groups, ids, tables, x, neighbours, explicit_split)
     for rule in problem.rules:
         p = rule.parameters
         if rule.shape == "capacity":
@@ -761,6 +767,8 @@ def _solve_core(problem: Problem) -> Plan:
             # No constant penalty exists outside an operator's rule instance.
             for gid in split_groups:
                 terms.append(-rule.weight * (sum(x[gid, j] for j in range(n)) - 1))
+        elif rule.shape == "split_quality":
+            add_split_quality(split_terms(p["terms"]), quality_metrics, terms, quality_stages)
         elif rule.shape == "split_mixing_penalty":
             for mixed in split_mixing_terms(model, split_groups, ids, n, x, rule.id):
                 terms.append(-rule.weight * mixed)
@@ -800,12 +808,13 @@ def _solve_core(problem: Problem) -> Plan:
     split_priority = any(r.shape == "split_penalty" for r in problem.rules)
     priority_bits = ([x[gid, j] for gid in split_groups for j in range(n)]
                      if split_priority else [])
-    if priority_bits and all(
+    if (priority_bits or quality_stages) and all(
             r.mode == "soft" or (r.mode == "hard" and r.shape in ("zone_restriction", "table_property_need"))
             for r in problem.rules):
         add_capacity_hint(model, groups, tables, split_groups, admissible_by_group,
                           problem, x, guest_at)
-    optimization = optimize_with_split_priority(model, terms, priority_bits, problem.config)
+    optimization = optimize_with_split_priority(
+        model, terms, priority_bits, problem.config, ranked_terms=quality_stages)
     solver, status = optimization.solver, optimization.status
     priority_proven = optimization.priority_proven
     elapsed = perf_counter() - start
@@ -872,6 +881,7 @@ def _solve_core(problem: Problem) -> Plan:
     for rule in problem.rules:
         p = rule.parameters
         points = 0
+        details = {}
         if rule.shape == "tiered_placement":
             gid = lookup[p["target"]]
             tier, outcome = tier_selection.get(rule.id, (None, None))
@@ -885,6 +895,10 @@ def _solve_core(problem: Problem) -> Plan:
                                if tier is not None else
                                "No single tier could contain the existing authorized split.")
                 reasons[gid].append(Reason(rule_id=rule.id, description=explanation, points=0))
+        elif rule.shape == "split_quality":
+            details = fixed_split_quality(split_terms(p["terms"]), group_tables,
+                                          {j: table.capacity for j, table in enumerate(tables)}, neighbours)
+            points = sum(details.values())
         elif rule.shape == "split_mixing_penalty":
             for gid in split_groups:
                 if len(group_tables[gid]) <= 1:
@@ -1261,7 +1275,7 @@ def _solve_core(problem: Problem) -> Plan:
                             else:
                                 reasons[gid].append(reason)
         if rule.mode == "soft":
-            breakdown.append(ScoreItem(rule_id=rule.id, points=points))
+            breakdown.append(ScoreItem(rule_id=rule.id, points=points, terms=details))
     assignments = []
     for gid, members in groups.items():
         if gid not in split_groups:
@@ -1308,7 +1322,11 @@ def _solve_core(problem: Problem) -> Plan:
                 tables=table_usage, score_breakdown=breakdown, pattern_matches=matched_tables,
                 compromises=compromises, solve_seconds=elapsed,
                 layout=problem.layout, manual_instructions=problem.manual_instructions,
-                message=("All hard constraints satisfied. Split-table count is globally minimal "
+                message=("All hard constraints satisfied. Split quality priorities optimized."
+                         if quality_stages and priority_proven else
+                         "All hard constraints satisfied; split quality priorities are unproven."
+                         if quality_stages else
+                         "All hard constraints satisfied. Split-table count is globally minimal "
                          "under the active split rule." if split_priority and priority_proven else
                          "All hard constraints satisfied; split priority is unproven within this time limit."
                          if split_priority else "All hard constraints satisfied.") +
