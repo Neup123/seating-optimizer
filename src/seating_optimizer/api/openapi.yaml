@@ -85,6 +85,7 @@ paths:
                     mechanism: {type: string}
                     modes: {type: array, items: {type: string}}
                     polarities: {type: array, items: {type: string, enum: [reward, penalty]}}
+                    default_split_terms: {type: array, items: {$ref: '#/components/schemas/SplitQualityTerm'}}
   /v2/plan/status-capabilities:
     get:
       operationId: listPlanStatusCapabilities
@@ -623,6 +624,15 @@ components:
         op: {type: string, enum: ['==', '!=', '<', '<=', '>', '>=', in], default: '=='}
         value: {}
         scope: {type: string, enum: [within, across]}
+    SplitQualityTerm:
+      type: object
+      additionalProperties: false
+      required: [metric, polarity, weight, priority]
+      properties:
+        metric: {type: string, enum: [extra_portions, portion_capacity, mixed_portions]}
+        polarity: {type: string, enum: [penalty, reward]}
+        weight: {type: integer, minimum: 1, maximum: 1000000}
+        priority: {type: integer, minimum: 1, maximum: 3}
     GenericRule:
       type: object
       additionalProperties: false
@@ -650,6 +660,7 @@ components:
         grade: {type: [integer, 'null'], minimum: 1}
         selector: {type: string, enum: [direct, criterion]}
         unit: {type: [string, 'null']}
+        split_terms: {type: [array, 'null'], items: {$ref: '#/components/schemas/SplitQualityTerm'}}
         legacy_source: {type: [object, 'null']}
     GenericProblem:
       type: object
@@ -885,7 +896,7 @@ components:
       additionalProperties: false
       required: [shape, title, description, modes, default_mode, default_weight, fields]
       properties:
-        shape: {type: string, enum: [attribute_grouping, zone_restriction, table_property_need, pair, capacity, fill_efficiency, pin, global_pattern, split_penalty, split_mixing_penalty, small_group_priority, low_priority, tiered_placement, zone_companionship]}
+        shape: {type: string, enum: [attribute_grouping, zone_restriction, table_property_need, pair, capacity, fill_efficiency, pin, global_pattern, split_penalty, split_quality, split_mixing_penalty, small_group_priority, low_priority, tiered_placement, zone_companionship]}
         title: {type: string}
         description: {type: string}
         modes: {type: array, items: {type: string, enum: [soft, hard, mark, staged]}}
@@ -933,7 +944,7 @@ components:
         enabled: {type: boolean, default: true, description: An absent value means enabled. False removes this instance from solver constraints, scores, and explanations without deleting its configuration.}
         shape:
           type: string
-          enum: [attribute_grouping, zone_restriction, table_property_need, pair, capacity, fill_efficiency, pin, global_pattern, split_penalty, split_mixing_penalty, small_group_priority, low_priority, tiered_placement, zone_companionship]
+          enum: [attribute_grouping, zone_restriction, table_property_need, pair, capacity, fill_efficiency, pin, global_pattern, split_penalty, split_quality, split_mixing_penalty, small_group_priority, low_priority, tiered_placement, zone_companionship]
         mode: {type: string, enum: [soft, hard, mark, staged]}
         parameters:
           type: object
@@ -1036,6 +1047,7 @@ components:
       properties:
         rule_id: {type: string}
         points: {type: integer}
+        terms: {type: object, additionalProperties: {type: integer}}
     PatternMatch:
       type: object
       additionalProperties: false

@@ -16,9 +16,13 @@ from typing import Any, Literal, Mapping, Sequence
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
+from .split_quality import DEFAULT_SPLIT_TERMS, split_terms
+
+
 ENGINES = {
     "intra": {
         "split_term": ("soft",),
+        "split_quality": ("soft",),
         "split_mixing_term": ("soft",),
         "own_attribute_grouping": ("soft", "hard"),
     },
@@ -326,6 +330,7 @@ class GenericRule(BaseModel):
     grade: int | None = None
     selector: Literal["direct", "criterion"] | None = None
     unit: str | None = None
+    split_terms: list[dict[str, Any]] | None = None
     # Full v1 payload survives migration for audited, reversible conversion.
     # This field is provenance only and MUST NOT drive the generic engine.
     legacy_source: dict[str, Any] | None = None
@@ -343,7 +348,11 @@ class GenericRule(BaseModel):
             raise ValueError(f"Unknown {self.engine} mechanism {self.mechanism!r}")
         if self.mode not in modes:
             raise ValueError(f"{self.mechanism} expects mode in {modes}")
-        if self.mode == "soft":
+        if self.mechanism == "split_quality":
+            if self.weight is not None or self.polarity is not None:
+                raise ValueError("Split quality uses term-level weights and polarity")
+            split_terms(self.split_terms)
+        elif self.mode == "soft":
             if type(self.weight) is not int or self.weight <= 0:
                 raise ValueError("Soft rules require a positive integer weight")
             if self.polarity is None:
@@ -421,6 +430,8 @@ class GenericRule(BaseModel):
 def mechanism_catalog() -> list[dict[str, Any]]:
     """Feature catalog is derived from evaluators' mechanism identities."""
     return [{"engine": engine, "mechanism": mechanism, "modes": list(modes),
+             **({"default_split_terms": [term.model_dump() for term in DEFAULT_SPLIT_TERMS]}
+                if mechanism == "split_quality" else {}),
              "polarities": ([SCORING_POLARITY[engine, mechanism]]
                             if (engine, mechanism) in SCORING_POLARITY else
                             ["reward", "penalty"] if "soft" in modes else [])}
@@ -437,7 +448,7 @@ def split_dominance_warnings(rules: Sequence[GenericRule], *,
         return []
     ordinary = 0
     for rule in active:
-        if rule is split or rule.mechanism == "holes_term":
+        if rule is split or rule.mechanism in ("holes_term", "split_quality"):
             continue
         count = (guest_count * (guest_count - 1) // 2
                  if rule.mechanism in ("criterion_pairs", "own_attribute_grouping")

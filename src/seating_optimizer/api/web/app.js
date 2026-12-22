@@ -1,7 +1,7 @@
 /* Phase 3: an API-driven visual client, with no seating or rule evaluation. */
 import { renderPlanWorkspace } from "./plan-workspace.js";
 import { tableFitsRoom, appendRoomMarkers } from "./room-outline.js";
-import { renderGenericRules, tablePropertyVocabulary, displayRuleName, describeRuleEffect } from "./v2-rules.js";
+import { renderGenericRules, tablePropertyVocabulary, displayRuleName, describeRuleEffect, ruleCounts, SPLIT_TERM_LABELS } from "./v2-rules.js";
 const SVG_NS = "http://www.w3.org/2000/svg";
 const SCREENS = [["import", "Guest import"], ["rules", "Rules"], ["map", "Venue map"], ["plan", "Seating plan"]];
 const LIST_VIEWS = new Set(["people", "people-floor", "groups", "groups-table", "not-seated"]);
@@ -660,7 +660,7 @@ export function createApp(root, api = createGateway()) {
     const stats = element("div", "stats");
     stats.append(element("span", "pill", state.guests.length + " guests"),
       element("span", "pill", state.tables.length + " tables"),
-      element("span", "pill", state.rules.length + " rules"));
+      element("span", "pill", state.rules.length + " rules · " + ruleCounts(state.rules)));
     header.append(text, stats);
     main.append(header);
     const newButton = action("＋", requestNewSession, "quiet small icon-button", "new-session");
@@ -2112,8 +2112,18 @@ export function createApp(root, api = createGateway()) {
       for (const entry of plan.score_breakdown) {
         const name = ruleLabel(state.rules.find(rule => rule.id === entry.rule_id));
         const points = Number(entry.points || 0);
-        entries.append(element("li", "", name + ": " + (points > 0 ? "+" : "") +
-          points + (Math.abs(points) === 1 ? " point" : " points")));
+        const formatPoints = value => (value > 0 ? "+" : "") + value +
+          (Math.abs(value) === 1 ? " point" : " points");
+        const row = element("li", "", name + ": " + formatPoints(points));
+        const terms = Object.entries(entry.terms || {});
+        if (terms.length) {
+          const details = element("ul");
+          for (const [metric, contribution] of terms)
+            details.append(element("li", "", (SPLIT_TERM_LABELS[metric] || metric) + ": " +
+              formatPoints(contribution)));
+          row.append(details);
+        }
+        entries.append(row);
       }
       breakdown.append(entries); status.append(breakdown);
     }

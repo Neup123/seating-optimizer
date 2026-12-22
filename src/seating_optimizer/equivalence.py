@@ -201,7 +201,7 @@ def _assert_same_objective_on_fixed_plan(case, engine, plan, generic_problem):
     guest_tables = _placement(plan)
     calculated, breakdown = score_fixed_plan(
         generic_problem.guests, generic_problem.tables,
-        guest_tables, generic_problem.rules
+        guest_tables, generic_problem.rules, layout=generic_problem.layout
     )
     assert plan.total_score == calculated, (
         case.name, engine, "fixed-plan objective mismatch",

@@ -22,15 +22,11 @@ class SplitOptimization:
 
 
 def optimize_with_split_priority(model, scoring_terms, split_occupancy, config,
-                                 solver_factory=None):
-    """First minimize occupied split tables, then optimize ordinary rule points.
+                                 solver_factory=None, *, ranked_terms=None):
+    """Optimize configured priorities in order, then ordinary rule points.
 
-    Both searches use the same hard constraints. The second search adds a
-    bound which the first feasible incumbent already satisfies. Retain that
-    incumbent if the second search times out without a solution (or has
-    only a worse one); it must not be reported as a score optimum. The
-    returned point total evaluates the ordinary objective expression on the
-    selected solution, never the first search's split-count objective value.
+    Keep a feasible incumbent across searches and share the solve time budget.
+    A timed-out priority stage leaves the overall solution unproved.
     """
     def create_solver(seconds):
         solver = solver_factory() if solver_factory else cp_model.CpSolver()
@@ -45,26 +41,36 @@ def optimize_with_split_priority(model, scoring_terms, split_occupancy, config,
     incumbent = None
     incumbent_points = None
     points = sum(scoring_terms)
+    stages = []
     if split_occupancy:
-        # The number of split parties is fixed for the request. Minimizing
-        # total occupied tables is therefore exactly minimizing extra portions.
-        target = sum(split_occupancy)
-        model.Minimize(target)
-        probe = create_solver(max(0.01, time_limit * 0.4))
-        first = probe.Solve(model)
-        if first in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-            best = probe.Value(target)
-            model.Add(target <= best)
-            incumbent = probe
-            incumbent_points = probe.Value(points)
-            # A complete incumbent is a valid hint under the added bound.
-            # Hints guide search; they do not add placement constraints or
-            # change a user's rule weights. Existing hints are replaced.
-            model.ClearHints()
-            for index in range(len(model.Proto().variables)):
-                variable = model.GetIntVarFromProtoIndex(index)
-                model.AddHint(variable, probe.Value(variable))
-        priority_proven = first == cp_model.OPTIMAL
+        stages.append(-sum(split_occupancy))
+    if ranked_terms:
+        stages.extend(sum(ranked_terms[rank]) for rank in sorted(ranked_terms))
+    stage_fraction = 0.6 if ranked_terms else 0.4
+    for target in stages:
+        model.Maximize(target)
+        probe = create_solver(time_limit * stage_fraction / len(stages))
+        status = probe.Solve(model)
+        priority_proven &= status == cp_model.OPTIMAL
+        if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+            break
+        best_solver = probe
+        if incumbent is not None and incumbent.Value(target) > probe.Value(target):
+            if status == cp_model.OPTIMAL:
+                raise RuntimeError("Priority optimum contradicts the preceding feasible incumbent")
+            best_solver = incumbent
+        best = best_solver.Value(target)
+        if ranked_terms:
+            model.Add(target == best)
+        else:
+            # Preserve the original split rule's incumbent bound.
+            model.Add(target >= best)
+        incumbent = best_solver
+        incumbent_points = incumbent.Value(points)
+        model.ClearHints()
+        for index in range(len(model.Proto().variables)):
+            variable = model.GetIntVarFromProtoIndex(index)
+            model.AddHint(variable, incumbent.Value(variable))
     model.Maximize(points)
     remaining = max(0.01, time_limit - (perf_counter() - start))
     solver = create_solver(remaining)

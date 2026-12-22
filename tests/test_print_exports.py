@@ -163,3 +163,16 @@ def test_room_markers_are_drawn_only_on_their_own_floor():
     pdf = read_pdf(render_floor_pdf(plan))
     assert b"36 176 m 436 176 l" in pdf.pages[0].get_contents().get_data()
     assert b"36 176 m 436 176 l" not in pdf.pages[1].get_contents().get_data()
+
+
+@pytest.mark.parametrize("density, expected_size", [(1, 16), (2, 16), (4, 14)])
+def test_card_names_use_readable_print_sizes(density, expected_size):
+    page = read_pdf(render_table_cards_pdf(example_plan(), cards_per_page=density)).pages[0]
+    sizes = []
+
+    def record(text, _matrix, _text_matrix, _font, size):
+        if "Alice Red" in text:
+            sizes.append(size)
+
+    page.extract_text(visitor_text=record)
+    assert sizes == [expected_size]

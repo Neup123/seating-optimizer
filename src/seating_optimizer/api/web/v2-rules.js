@@ -14,6 +14,11 @@ const HARD_PAIR_POLARITY = new Set(["criterion_pairs","own_attribute_grouping"])
 const HARD_POLARITY_LABELS = {reward:"Require matching pairs together",penalty:"Forbid unwanted mixing"};
 const MODE_LABELS = {soft:"Weighted preference",hard:"Required",staged:"Ranked placements",mark:"Seating order"};
 const OPERATORS = {"==":"is","!=":"is not","<":"below","<=":"at most",">":"above",">=":"at least","in":"is one of"};
+export const SPLIT_TERM_LABELS = {
+  extra_portions:"Extra table portions",
+  portion_capacity:"Chairs at adjacent portion tables",
+  mixed_portions:"Portions sharing with another family"
+};
 const TERM_UNITS = {
   split_term:"per additional table occupied by a family",
   split_mixing_term:"per other party sharing a split family's table",
@@ -38,6 +43,7 @@ function newRuleId(state) {
   return id;
 }
 const LABELS = {
+  split_quality:"Family split quality",
   split_term:"Keep a family together", split_mixing_term:"Avoid mixing split families with other parties", own_attribute_grouping:"Group a family by attribute",
   pair_relation:"Place two families together / apart", criterion_pairs:"Connect matching people",
   table_pattern:"Table occupancy pattern", companionship:"Avoid solitary placement",
@@ -200,6 +206,11 @@ export function createGenericRule(spec, state) {
     description:"",enabled:false,engine:spec.engine,mechanism,mode,
     polarity:mode==="soft"?(polarities(spec)[0] || null):null,
     weight:mode==="soft"?5:null};
+  if (mechanism==="split_quality") {
+    rule.split_terms=spec.default_split_terms.map(term=>({...term}));
+    rule.weight=null;
+    rule.polarity=null;
+  }
   if (NEEDS_CRITERION.has(mechanism)) rule.criterion=makeCriterion(fields,
     mechanism==="criterion_pairs");
   if (mechanism==="own_attribute_grouping") rule.criterion.scope="within";
@@ -245,6 +256,15 @@ function summary(rule,state) {
 // Lightweight completeness hints for missing selections only. The API remains
 // responsible for decision semantics, schema/domain validation and scoring.
 function incompleteRule(rule,state,spec) {
+  if (rule.mechanism==="split_quality") {
+    const terms=rule.split_terms;
+    if (terms?.length!==3 || new Set(terms.map(term=>term.metric)).size!==3 ||
+        terms.some(term=>!Object.hasOwn(SPLIT_TERM_LABELS,term.metric) ||
+          !Object.hasOwn(POLARITY_LABELS,term.polarity) ||
+          !Number.isInteger(term.weight) || term.weight<1 || term.weight>1000000 ||
+          ![1,2,3].includes(term.priority))) return "Configure all three split-quality terms.";
+    return "";
+  }
   if (rule.mode==="soft" && (!polarities(spec).includes(rule.polarity) || !Number.isSafeInteger(rule.weight) || rule.weight<1))
     return "Choose a scoring effect and a positive point weight.";
   if (rule.mode==="hard" && HARD_PAIR_POLARITY.has(rule.mechanism) &&
@@ -390,6 +410,26 @@ function mechanismFields(rule,state,changed) {
   const fromGroups=()=>pick("Family",namedParties,rule.target,
     value=>commit("target",value),"rule-target");
   switch(rule.mechanism) {
+    case "split_quality":
+      region.append(node("p","muted","Priority 1 is evaluated first. Terms at the same priority are added together. Chairs and sharing are counted only for split families."));
+      for (const term of rule.split_terms || []) {
+        const label=SPLIT_TERM_LABELS[term.metric];
+        const fields=node("fieldset","split-term");
+        fields.append(node("legend","",label),line(
+          pick(label+" effect",Object.entries(POLARITY_LABELS),term.polarity,value=>{
+            term.polarity=value;changed();
+          }),
+          edit(label+" points",term.weight,value=>{
+            if (/^[1-9]\d*$/.test(value) && Number(value)<=1000000) {
+              term.weight=Number(value);changed();
+            }
+          },"number"),
+          pick(label+" priority",[[1,"1 · First"],[2,"2 · Second"],[3,"3 · Third"]],term.priority,value=>{
+            term.priority=Number(value);changed();
+          })));
+        region.append(fields);
+      }
+      break;
     case "own_attribute_grouping":
     case "criterion_pairs":
       region.append(criterion({guestOnly:true,scope:true,allowUnfiltered:true,allScope:rule.mechanism==="criterion_pairs"}));break;
@@ -476,12 +516,15 @@ function mechanismFields(rule,state,changed) {
   }
   return region;
 }
+export function ruleCounts(rules) {
+  const active = rules.filter(rule => rule.enabled !== false).length;
+  return active + " active · " + (rules.length - active) + " inactive";
+}
 export function renderGenericRules(state, actions) {
   const {changed,announce,optimize,viewPlan,hasCurrentScore=false}=actions;
   const outer=node("div","rules-v2");
   const catalog=Array.isArray(state.catalog)?state.catalog:[];
   if(!catalog.length) return node("p","problem","The v2 rule catalog is unavailable. Retry loading.");
-  const activeCount=state.rules.filter(r=>r.enabled!==false).length;
   const builder=node("section","card rule-creation");
   builder.append(node("h2","","Create a rule"));
   const frame=node("div","new-rule-form compact-frame");
@@ -529,7 +572,7 @@ export function renderGenericRules(state, actions) {
     outer.append(status);
   }
   const list=node("section","rules-list");
-  list.append(line(node("h2","","Your rules"),node("span","pill",activeCount+" active · "+(state.rules.length-activeCount)+" inactive")));
+  list.append(line(node("h2","","Your rules"),node("span","pill",ruleCounts(state.rules))));
   if (state.rules.length) {
     const search=node("input");search.type="search";search.id="rule-search";
     search.placeholder="Find a rule";search.setAttribute("aria-label","Filter rules");
@@ -580,7 +623,8 @@ export function renderGenericRules(state, actions) {
       node("span","rule-summary",summary(rule,state)));
     const category=ruleCategory(rule);
     const badge=node("span","badge",CATEGORY_NAMES[category]||category);
-    const weightText=rule.mode==="soft"?((rule.polarity==="penalty"?"−":"+")+rule.weight+" pts"):MODE_LABELS[rule.mode]||rule.mode;
+    const compound=rule.mechanism==="split_quality";
+    const weightText=compound?"Ranked terms":rule.mode==="soft"?((rule.polarity==="penalty"?"−":"+")+rule.weight+" pts"):MODE_LABELS[rule.mode]||rule.mode;
     const weight=node("span","rule-weight-label",weightText);
     const issue=incompleteRule(rule,state,spec);
     if(rule.enabled===false) headline.append(node("span","rule-row-state",issue?"Draft · incomplete":"Inactive"));
@@ -631,6 +675,7 @@ export function renderGenericRules(state, actions) {
           state.pendingRuleDeleteId=null;
           if(open)state.expandedRuleId=null;
           changed(rule.enabled!==false);
+          announce("Removed "+rule.name+". "+ruleCounts(state.rules)+".");
         },"danger small icon-button","confirm-rule-delete-"+index),
         button("×","Cancel removal",()=>{
           state.pendingRuleDeleteId=null;changed(false);
@@ -652,7 +697,7 @@ export function renderGenericRules(state, actions) {
       const settings=line(edit("Name",rule.name,value=>commitName(value)),
         edit("Note",rule.description || "",value=>{rule.description=value;changed(false);}));
       function commitName(value){rule.name=value.trim()||LABELS[rule.mechanism];changed(false);}
-      settings.append(pick("Mode",(spec?.modes || [rule.mode]).map(m=>[m,MODE_LABELS[m]||m]),
+      if (!compound) settings.append(pick("Mode",(spec?.modes || [rule.mode]).map(m=>[m,MODE_LABELS[m]||m]),
         rule.mode,value=>{
           rule.mode=value;
           rule.weight=value==="soft"?(rule.weight||5):null;
@@ -671,7 +716,7 @@ export function renderGenericRules(state, actions) {
             rule.weight,value=>{rule.weight=Number(value);changedRule();},"rule-weight-"+index)
         ]:[]));
       body.append(settings);
-      if(rule.mode==="soft"){
+      if(rule.mode==="soft" && !compound){
         const advanced=node("details","advanced-value");
         advanced.append(node("summary","","Advanced weight"),edit("Points",rule.weight,value=>{
           if(/^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value))){
@@ -698,7 +743,7 @@ export function renderGenericRules(state, actions) {
         copy.id=newRuleId(state);copy.name=rule.name+" (copy)";copy.enabled=false;
         delete copy.legacy_source;
         state.rules.splice(index+1,0,copy);state.expandedRuleId=copy.id;state.ruleQuery="";
-        changed(false);announce("Duplicated "+rule.name+" as an inactive draft.");
+        changed(false);announce("Duplicated "+rule.name+" as an inactive draft. "+ruleCounts(state.rules)+".");
       },"secondary small","duplicate-rule-"+index));
       body.append(tools);
       item.append(body);
