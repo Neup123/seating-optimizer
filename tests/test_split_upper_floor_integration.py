@@ -132,3 +132,25 @@ def test_clan_is_solved_into_three_clean_twelve_chair_tables(engine):
     assert score["mix"] == 0
     assert plan.total_score == -2
     assert plan.total_score == sum(item.points for item in plan.score_breakdown)
+
+
+@pytest.mark.parametrize("engine", ["v1", "v2"])
+def test_full_230_guest_split_quality_at_default_budget(engine):
+    """Issue #62: synthetic expansion, default budget, no automatic exclusions."""
+    inputs = synthetic_230_fixture()
+    rules = split_quality_rules(engine, upper_only=True)
+    plan = (solve_generic(GenericProblem(**inputs, rules=rules))
+            if engine == "v2" else solve(Problem(**inputs, rules=rules)))
+    assert plan.status in ("optimal", "feasible"), plan.message
+    assert sum(len(a.guest_ids) for a in plan.assignments) == 230
+    assert not plan.not_seated
+    clan = [a for a in plan.assignments if a.group_id == "clan"]
+    assert {a.table_id for a in clan} == {"U5", "U6", "U7"}
+    assert sorted(len(a.guest_ids) for a in clan) == [12, 12, 12]
+    assert not any(a.group_id != "clan" and a.table_id in {"U5", "U6", "U7"}
+                   for a in plan.assignments)
+    score = {item.rule_id: item.points for item in plan.score_breakdown}
+    assert score["split"] == -2
+    assert score["mix"] == 0
+    assert plan.total_score == sum(item.points for item in plan.score_breakdown)
+    print(f"ISSUE_62_230 {engine}: {plan.status}, 230 seated, 3 exclusive portions, score={plan.total_score}")
