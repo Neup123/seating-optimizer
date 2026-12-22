@@ -1,6 +1,7 @@
 import {test, expect} from "@playwright/test";
 
-test.use({viewport:{width:1600,height:1000},deviceScaleFactor:2});
+// Full Chromium supports the native PDF viewer; the default headless shell does not.
+test.use({channel:"chromium",viewport:{width:1600,height:1000},deviceScaleFactor:2});
 const shot=(page,info,name)=>page.screenshot({path:info.outputPath(name+".png")});
 const loc=(page,id)=>page.locator("#"+id);
 // Chromium's native PDF viewer is not exposed as ordinary page DOM.
@@ -12,7 +13,7 @@ async function waitForPdfPaint(page, id){
   await expect(frame).toBeVisible();
   // Decode the actual screenshot in the browser; sample the central document
   // region, excluding viewer toolbar and surrounding application chrome.
-  await expect.poll(async()=>{
+  try { await expect.poll(async()=>{
     const png=await frame.screenshot({scale:"css"});
     return page.evaluate(async base64=>{
       const img=new Image();
@@ -21,8 +22,8 @@ async function waitForPdfPaint(page, id){
       const canvas=document.createElement("canvas");
       canvas.width=img.width;canvas.height=img.height;
       const ctx=canvas.getContext("2d");ctx.drawImage(img,0,0);
-      const x=Math.floor(img.width*.30),y=Math.floor(img.height*.20);
-      const w=Math.floor(img.width*.40),h=Math.floor(img.height*.65);
+      const x=Math.floor(img.width*.25),y=Math.floor(img.height*.15);
+      const w=Math.floor(img.width*.65),h=Math.floor(img.height*.75);
       const {data}=ctx.getImageData(x,y,w,h);
       let paper=0,ink=0;
       for(let i=0;i<data.length;i+=4){
@@ -32,7 +33,11 @@ async function waitForPdfPaint(page, id){
       }
       return paper>w*h*.15&&ink>w*h*.001;
     },png.toString("base64"));
-  },{timeout:30000,message:"Native PDF preview must paint paper and document marks"}).toBe(true);
+  },{timeout:30000,message:"Native PDF preview must paint paper and document marks"}).toBe(true); } catch(error) {
+    await test.info().attach(id+"-paint-failure",{body:await page.screenshot(),contentType:"image/png"});
+    await page.screenshot({path:test.info().outputPath(id+"-paint-failure.png")});
+    throw error;
+  }
 }
 async function solve(page,button="solve-plan"){
   const pending=page.waitForResponse(r=>r.url().endsWith("/v2/solve")&&r.request().method()==="POST");
