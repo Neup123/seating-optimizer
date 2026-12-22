@@ -3,6 +3,37 @@ import {test, expect} from "@playwright/test";
 test.use({viewport:{width:1600,height:1000},deviceScaleFactor:2});
 const shot=(page,info,name)=>page.screenshot({path:info.outputPath(name+".png")});
 const loc=(page,id)=>page.locator("#"+id);
+// Chromium's native PDF viewer is not exposed as ordinary page DOM.
+// Wait for painted document pixels, rather than just a blob URL or iframe load.
+async function waitForPdfPaint(page, id){
+  const frame=loc(page,id);
+  await expect(frame).toHaveAttribute("src",/^blob:/);
+  await frame.scrollIntoViewIfNeeded();
+  await expect(frame).toBeVisible();
+  // Decode the actual screenshot in the browser; sample the central document
+  // region, excluding viewer toolbar and surrounding application chrome.
+  await expect.poll(async()=>{
+    const png=await frame.screenshot({scale:"css"});
+    return page.evaluate(async base64=>{
+      const img=new Image();
+      img.src="data:image/png;base64,"+base64;
+      await img.decode();
+      const canvas=document.createElement("canvas");
+      canvas.width=img.width;canvas.height=img.height;
+      const ctx=canvas.getContext("2d");ctx.drawImage(img,0,0);
+      const x=Math.floor(img.width*.30),y=Math.floor(img.height*.20);
+      const w=Math.floor(img.width*.40),h=Math.floor(img.height*.65);
+      const {data}=ctx.getImageData(x,y,w,h);
+      let paper=0,ink=0;
+      for(let i=0;i<data.length;i+=4){
+        const [r,g,b]=[data[i],data[i+1],data[i+2]];
+        if(r>245&&g>245&&b>245)paper++;
+        if(r<100&&g<100&&b<100)ink++;
+      }
+      return paper>w*h*.15&&ink>w*h*.001;
+    },png.toString("base64"));
+  },{timeout:30000,message:"Native PDF preview must paint paper and document marks"}).toBe(true);
+}
 async function solve(page,button="solve-plan"){
   const pending=page.waitForResponse(r=>r.url().endsWith("/v2/solve")&&r.request().method()==="POST");
   await loc(page,button).click();
@@ -116,6 +147,8 @@ test("230 guests: operator venue, rules, solve, move, overflow, export and reloa
   await shot(page,info,"05-reassignment-options");
   await page.locator(".reassign-option button").first().click();
   await expect(loc(page,"stored-instructions")).toBeVisible();
+  await expect(loc(page,"stored-instructions")).toContainText("Move to:");
+  await loc(page,"stored-instructions").scrollIntoViewIfNeeded();
   await shot(page,info,"06-reassignment-applied");
   await selectParty(page,"Family 001");
   await loc(page,"intent-unseat-party").click();await loc(page,"cancel-unseat-party").click();
@@ -126,8 +159,8 @@ test("230 guests: operator venue, rules, solve, move, overflow, export and reloa
   await shot(page,info,"07-overflow");
   for(const format of ["people","groups-table","cards","floor"]){
     await loc(page,"print-format").selectOption(format);
-    if(format==="cards")await expect(loc(page,"cards-preview")).toHaveAttribute("src",/^blob:/);
-    else if(format==="floor")await expect(loc(page,"floor-preview")).toHaveAttribute("src",/^blob:/);
+    if(format==="cards")await waitForPdfPaint(page,"cards-preview");
+    else if(format==="floor")await waitForPdfPaint(page,"floor-preview");
     else await expect(loc(page,"list-preview")).toHaveAttribute("srcdoc",/<table>/);
     await shot(page,info,"08-print-"+format);
   }
