@@ -318,6 +318,18 @@ test("desktop and mobile shells avoid horizontal overflow with focused task view
   await page.setViewportSize({width:390,height:844});
   for(const screen of ["import","rules","map","plan"]) {
     const nav=await page.locator(".nav").boundingBox();
+    expect(await page.evaluate(()=> {
+      const nav=document.querySelector(".nav").getBoundingClientRect();
+      return ["import","rules","map","plan"].filter(step=>{
+        const item=document.querySelector("#nav-"+step);
+        if(!item) return true;
+        const rect=item.getBoundingClientRect();
+        return !rect.width || !rect.height || rect.left<Math.max(0,nav.left)-1 ||
+          rect.right>Math.min(window.innerWidth,nav.right)+1 ||
+          rect.top<nav.top-1 || rect.bottom>nav.bottom+1 ||
+          getComputedStyle(item).visibility!=="visible";
+      });
+    }),"All four mobile navigation steps must be fully visible without scrolling").toEqual([]);
     expect(nav.height,"Mobile task navigation must not grow vertically")
       .toBeLessThanOrEqual(60);
     await page.locator("#nav-"+screen).click();
