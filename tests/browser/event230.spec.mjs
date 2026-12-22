@@ -11,45 +11,39 @@ async function waitForPdfPaint(page, id){
   await expect(frame).toHaveAttribute("src",/^blob:/);
   await frame.scrollIntoViewIfNeeded();
   await expect(frame).toBeVisible();
-  // Decode the actual screenshot in the browser; sample the central document
-  // region, excluding viewer toolbar and surrounding application chrome.
+  // Use the full compositor screenshot at native device resolution.
+  // Locator screenshots can omit the PDF plugin's composited surface.
   try { await expect.poll(async()=>{
-    const png=await frame.screenshot({scale:"css"});
-    return page.evaluate(async base64=>{
+    const bounds=await frame.boundingBox();
+    const png=await page.screenshot({scale:"device"});
+    return page.evaluate(async ({base64,bounds})=>{
       const img=new Image();
       img.src="data:image/png;base64,"+base64;
       await img.decode();
       const canvas=document.createElement("canvas");
       canvas.width=img.width;canvas.height=img.height;
       const ctx=canvas.getContext("2d");ctx.drawImage(img,0,0);
-      // At DSF 2 the native viewer can occupy only the upper-left
-      // portion of the iframe. Find actual white page runs, then
-      // count dark marks embedded between white pixels on each run.
-      const y0=Math.floor(img.height*.10);
-      const w=img.width,h=img.height-y0;
-      const {data}=ctx.getImageData(0,y0,w,h);
-      const white=i=>data[i]>245&&data[i+1]>245&&data[i+2]>245;
-      const dark=i=>data[i]<150&&data[i+1]<150&&data[i+2]<150;
-      let pageRows=0,marks=0;
-      for(let y=0;y<h;y++){
-        let first=-1,last=-1,whites=0;
-        for(let x=0;x<w;x++){
-          if(white(4*(y*w+x))){
-            if(first<0)first=x;
-            last=x;whites++;
-          }
-        }
-        if(whites<Math.max(30,w*.07))continue;
-        pageRows++;
-        for(let x=first+4;x<last-4;x++){
-          const i=4*(y*w+x);
-          if(dark(i)&&white(i-16)&&white(i+16))marks++;
+      const scale=img.width/window.innerWidth;
+      const x=Math.max(0,Math.ceil(bounds.x*scale));
+      const y=Math.max(0,Math.ceil((bounds.y+65)*scale));
+      const w=Math.min(img.width-x,Math.floor(bounds.width*scale));
+      const h=Math.min(img.height-y,Math.floor((bounds.height-65)*scale));
+      if(w<=0||h<=0)return false;
+      const {data}=ctx.getImageData(x,y,w,h);
+      const white=i=>data[i]>235&&data[i+1]>235&&data[i+2]>235;
+      const dark=i=>data[i]<180&&data[i+1]<180&&data[i+2]<180;
+      // Find dark strokes surrounded by page white, not the dark viewer shell.
+      let paper=0,marks=0;
+      for(let row=0;row<h;row++){
+        for(let col=8;col<w-8;col++){
+          const i=4*(row*w+col);
+          if(white(i))paper++;
+          if(dark(i)&&white(i-32)&&white(i+32))marks++;
         }
       }
-      return pageRows>Math.max(15,h*.08)&&marks>=12;
-    },png.toString("base64"));
+      return paper>2000&&marks>=20;
+    },{base64:png.toString("base64"),bounds});
   },{timeout:30000,message:"Native PDF preview must paint paper and document marks"}).toBe(true); } catch(error) {
-    await test.info().attach(id+"-paint-failure",{body:await page.screenshot(),contentType:"image/png"});
     await page.screenshot({path:test.info().outputPath(id+"-paint-failure.png")});
     throw error;
   }
