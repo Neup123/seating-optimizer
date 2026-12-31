@@ -14,6 +14,34 @@ const HARD_PAIR_POLARITY = new Set(["criterion_pairs","own_attribute_grouping"])
 const HARD_POLARITY_LABELS = {reward:"Require matching pairs together",penalty:"Forbid unwanted mixing"};
 const MODE_LABELS = {soft:"Weighted preference",hard:"Required",staged:"Ranked placements",mark:"Seating order"};
 const OPERATORS = {"==":"is","!=":"is not","<":"below","<=":"at most",">":"above",">=":"at least","in":"is one of"};
+const FIELD_LABELS = Object.freeze({
+  name:"Guest name", language:"Language", mobility:"Mobility needs", party_size:"Family size",
+  "youngest_age(family)":"Youngest family member’s age",
+  "oldest_age(family)":"Oldest family member’s age",
+  small_group_priority:"Small-party priority"
+});
+const ANY_VALUE = "Any known value";
+const POINTS_TRADEOFF = "More points make this preference count more; they never override a requirement.";
+function fieldLabel(key) {
+  if (Object.hasOwn(FIELD_LABELS,key)) return FIELD_LABELS[key];
+  const aggregate = /^(min|max|any)\((.+)\)$/.exec(key);
+  if (aggregate) {
+    const labels = {min:"Lowest",max:"Highest",any:"Any family member’s"};
+    return labels[aggregate[1]] + " " + fieldLabel(aggregate[2]).toLocaleLowerCase();
+  }
+  const normalized = key.replace(/([a-z0-9])([A-Z])/g,"$1 $2").replace(/[_-]+/g," ").trim();
+  return normalized.charAt(0).toUpperCase()+normalized.slice(1);
+}
+function allowsAnyValue(c) {
+  return c.op==="==" && !c.field?.startsWith("any(");
+}
+function criterionText(c) {
+  if (!c?.field) return "Choose a field";
+  const label=fieldLabel(c.field);
+  if (c.value == null) return label + ": " + (allowsAnyValue(c)?ANY_VALUE.toLowerCase():"choose a value");
+  const value = Array.isArray(c.value)?(c.value.length?c.value.join(", "):"choose values"):String(c.value);
+  return label + " " + (OPERATORS[c.op] || "matches") + " " + value;
+}
 export const SPLIT_TERM_LABELS = {
   extra_portions:"Extra table portions",
   portion_capacity:"Chairs at adjacent portion tables",
@@ -56,17 +84,8 @@ export function displayRuleName(rule) {
   if (typeof rule?.name === "string" && rule.name.trim()) return rule.name.trim();
   if (!rule?.mechanism) return "Unnamed consideration";
   const title = LABELS[rule.mechanism] || rule.mechanism.replaceAll("_", " ");
-  const criterion = rule.criterion;
-  if (criterion?.field) {
-    const operators = {"==":"is","!=":"is not","<":"below","<=":"at most",">":"above",">=":"at least","in":"in"};
-    const field = criterion.field.replaceAll("_", " ");
-    if (criterion.value !== null && criterion.value !== undefined && criterion.value !== "") {
-      const value = Array.isArray(criterion.value) ? criterion.value.join(", ") : String(criterion.value);
-      return title + ": " + field + " " + (operators[criterion.op] || "matches") + " " + value;
-    }
-    return title + ": " + field;
-  }
-  if (rule.property) return title + ": " + rule.property.replaceAll("_", " ");
+  if (rule.criterion?.field) return title + ": " + criterionText(rule.criterion);
+  if (rule.property) return title + ": " + fieldLabel(rule.property);
   return title;
 }
 /** Human explanation for the operator; machine fields stay in advanced diagnostics. */
@@ -78,8 +97,7 @@ export function describeRuleEffect(rule) {
     rule.polarity === "penalty" ? "Avoid" : "Prefer";
   const label = LABELS[rule.mechanism] || String(rule.mechanism || "consideration").replaceAll("_", " ");
   const c = rule.criterion;
-  const when = c?.field ? " when " + c.field.replaceAll("_", " ") +
-    " " + (c.op || "matches") + " " + (Array.isArray(c.value) ? c.value.join(", ") : String(c.value ?? "any value")) : "";
+  const when = c?.field ? " · " + criterionText(c) : "";
   return effect + ": " + label + when + ".";
 }
 const NEEDS_CRITERION = new Set(["own_attribute_grouping","criterion_pairs",
@@ -113,6 +131,14 @@ function pick(label, choices, current, change, id) {
   if (current !== undefined && current !== null) s.value = String(current);
   s.addEventListener("change", () => change(s.value));
   return labelled(label, s);
+}
+function choose(label, choices, current, change, id, empty) {
+  // A missing value is a real option, never an apparent selection of the first row.
+  const selected=String(current ?? "");
+  const options=[["",empty || "Choose "+label.toLowerCase()],...choices];
+  if(selected && !options.some(([value])=>String(value)===selected))
+    options.push([selected,"Unavailable "+label.toLowerCase()]);
+  return pick(label,options,selected,change,id);
 }
 function edit(label, value, change, type = "text") {
   const field = node("input");
@@ -187,19 +213,13 @@ function parties(guests) {
   }
   return [...found].map(([id,name])=>[id,name]);
 }
-function makeFamilyCriterion(fields) {
-  const values=fields.find(f=>f.field==="party_size")?.values || [];
-  return {subject:"family",field:"party_size",op:"==",value:values[0]??1};
+function makeFamilyCriterion() {
+  return {subject:"family",field:"party_size",op:"==",value:null};
 }
-function makeCriterion(fields, scope = false) {
-  const f = fields.find(field=>!field.family && !["name","party_size"].includes(field.field)) ||
-    fields.find(field=>field.field==="name");
-  return {subject:"guest",field:f?.field || "name",op:"==",
-    value:f?.values[0] ?? null,...(scope?{scope:"across"}:{})};
+function makeCriterion(scope) {
+  return {subject:"guest",field:"",op:"==",value:null,...(scope?{scope}:{})};
 }
 export function createGenericRule(spec, state) {
-  const fields=observedFields(state.guests);
-  const people=parties(state.guests);
   const mechanism=spec.mechanism;
   const mode=spec.modes.includes("soft")?"soft":spec.modes[0];
   const rule={id:newRuleId(state),name:LABELS[mechanism] || mechanism,
@@ -211,29 +231,27 @@ export function createGenericRule(spec, state) {
     rule.weight=null;
     rule.polarity=null;
   }
-  if (NEEDS_CRITERION.has(mechanism)) rule.criterion=makeCriterion(fields,
-    mechanism==="criterion_pairs");
-  if (mechanism==="own_attribute_grouping") rule.criterion.scope="within";
-  if (mechanism==="property_fit") rule.criterion=makeFamilyCriterion(fields);
+  if (NEEDS_CRITERION.has(mechanism)) rule.criterion=makeCriterion(
+    mechanism==="criterion_pairs"?"across":mechanism==="own_attribute_grouping"?"within":undefined);
+  if (mechanism==="property_fit") rule.criterion=makeFamilyCriterion();
   if (mechanism==="pair_relation") {
-    rule.targets=[people[0]?.[0] || "",people[1]?.[0] || people[0]?.[0] || ""];
+    rule.targets=["",""];
     rule.relation="together";
   }
   if (mechanism==="table_pattern") rule.conditions=[
     {fact:"empty_seats",op:"==",value:1}];
   if (mechanism==="companionship") rule.exclusions=[];
-  if (mechanism==="placement_by_criterion") rule.zones=state.zones[0]?[state.zones[0].id]:[];
+  if (mechanism==="placement_by_criterion") rule.zones=[];
   if (mechanism==="tiered_placement") {
-    rule.target=people[0]?.[0] || "";
-    rule.tiers=[{zones:state.zones[0]?[state.zones[0].id]:[],tables:[]}];
+    rule.target="";
+    rule.tiers=[{zones:[],tables:[]}];
   }
-  if (mechanism==="property_need" || mechanism==="property_fit")
-    rule.property=rulePropertyVocabulary(state.tables)[0] || "";
+  if (mechanism==="property_need" || mechanism==="property_fit") rule.property="";
   if (mechanism==="locked_assignment") {
-    rule.target=people[0]?.[0] || "";rule.table=state.tables[0]?.id || "";
+    rule.target="";rule.table="";
   }
   if (mechanism==="priority_mark") {
-    rule.selector="direct"; rule.target=people[0]?.[0] || "";rule.grade=1;
+    rule.selector="direct"; rule.target="";rule.grade=1;
   }
   return rule;
 }
@@ -241,17 +259,29 @@ function summary(rule,state) {
   const c=rule.criterion;
   const partyNames = new Map(parties(state.guests));
   const partyName = id=>partyNames.get(id) || state.guests.find(g=>g.id===id || g.name===id)?.name || "Unavailable family";
-  if (rule.targets) return rule.targets.map(partyName).join(rule.relation==="apart"?" apart from ":" with ");
+  if (rule.targets) return rule.targets.every(Boolean)?
+    rule.targets.map(partyName).join(rule.relation==="apart"?" apart from ":" with "):"Choose two families";
+  if (rule.mechanism==="locked_assignment" && (!rule.target || !rule.table))
+    return "Choose a family and table";
   if (rule.target && rule.selector!=="criterion")
     return partyName(rule.target)+(rule.table?" → "+(state.tables.find(t=>t.id===rule.table)?.name || rule.table):"");
   if (rule.conditions) return rule.conditions.length+" table condition"+(rule.conditions.length===1?"":"s")+" · all must match";
   const parts=[];
-  if (c?.field) parts.push(c.field.replaceAll("_"," ")+" "+(c.value===null?"(any known value)":
-    (OPERATORS[c.op] || c.op)+" "+(Array.isArray(c.value)?c.value.join(", "):String(c.value))));
-  if (rule.property) parts.push("Table property: "+rule.property);
-  if (rule.zones?.length) parts.push(rule.zones.map(id=>state.zones.find(z=>z.id===id)?.name || "Unavailable floor").join(", "));
+  if (c || NEEDS_CRITERION.has(rule.mechanism)) parts.push(criterionText(c));
+  if (["property_need","property_fit"].includes(rule.mechanism))
+    parts.push(rule.property?"Table property: "+fieldLabel(rule.property):"Choose a table property");
+  if (rule.mechanism==="placement_by_criterion")
+    parts.push(rule.zones?.length?rule.zones.map(id=>state.zones.find(z=>z.id===id)?.name || "Unavailable floor").join(", "):
+      "Choose at least one floor");
   if (rule.mechanism==="priority_mark") parts.push("Grade "+rule.grade);
   return parts.join(" · ") || TERM_UNITS[rule.mechanism] || LABELS[rule.mechanism] || rule.mechanism.replaceAll("_"," ");
+}
+function criterionIssue(c, guests) {
+  if (!c?.field?.trim()) return "Choose a criterion field.";
+  if (!guests.length) return "Import guests to choose the criterion.";
+  if (c.op==="in" && !c.value?.length) return "Select at least one criterion value.";
+  if (c.value == null && !allowsAnyValue(c)) return "Choose a criterion value for this comparison.";
+  return "";
 }
 // Lightweight completeness hints for missing selections only. The API remains
 // responsible for decision semantics, schema/domain validation and scoring.
@@ -269,9 +299,15 @@ function incompleteRule(rule,state,spec) {
     return "Choose a scoring effect and a positive point weight.";
   if (rule.mode==="hard" && HARD_PAIR_POLARITY.has(rule.mechanism) &&
       !polarities(spec).includes(rule.polarity)) return "Choose a relationship requirement.";
-  if (NEEDS_CRITERION.has(rule.mechanism) && !rule.criterion?.field?.trim()) return "Choose a criterion field.";
-  if (NEEDS_CRITERION.has(rule.mechanism) && !state.guests.length) return "Import guests to choose the criterion.";
-  if (rule.criterion?.op==="in" && !rule.criterion.value?.length) return "Select at least one criterion value.";
+  if (NEEDS_CRITERION.has(rule.mechanism) || rule.mechanism==="priority_mark" && rule.selector==="criterion") {
+    const issue=criterionIssue(rule.criterion,state.guests);
+    if(issue) return issue;
+  }
+  for(const condition of rule.conditions || []) {
+    if(condition.fact!=="count") continue;
+    const issue=criterionIssue(condition.criterion,state.guests);
+    if(issue) return issue;
+  }
   if (rule.mechanism==="pair_relation" && (!rule.targets?.[0] || !rule.targets?.[1] || rule.targets[0]===rule.targets[1]))
     return "Choose two different families.";
   if (["property_need","property_fit"].includes(rule.mechanism) && !rule.property) return "Choose a table property.";
@@ -285,7 +321,7 @@ function incompleteRule(rule,state,spec) {
 
   return "";
 }
-function valuePicker(criterion, field, changed, key, allowUnfiltered=false) {
+function valuePicker(criterion, field, changed, key) {
   const values=field?.values || [];
   const available=unique(values.map(scalar));
   if (criterion.op==="in") {
@@ -318,14 +354,13 @@ function valuePicker(criterion, field, changed, key, allowUnfiltered=false) {
     return holder;
   }
   const options=available.map(v=>[JSON.stringify(v),String(v)]);
-  if (allowUnfiltered && criterion.op==="==") options.unshift(["null","Any known value"]);
+  options.unshift(["null",allowsAnyValue(criterion)?ANY_VALUE:"Choose a value"]);
   // Operators with a strict numeric domain permit an advanced threshold, with explicit marking.
   const threshold=field?.numeric && ["<","<=",">",">="].includes(criterion.op);
   const current=JSON.stringify(criterion.value);
   if (current !== undefined && current !== "null" && !options.some(([v])=>v===current))
     options.push([current,"Custom: "+String(criterion.value)]);
-  const choices=options.length?options:[["null","No imported values"]];
-  const selected=pick("Value",choices,current||choices[0][0],value=>changed("value",JSON.parse(value)),key);
+  const selected=pick("Value",options,current || "null",value=>changed("value",JSON.parse(value)),key);
   const holder=node("div","value-picker");
   holder.append(selected);
   const advanced=node("details","advanced-value");
@@ -342,26 +377,26 @@ function criterionEditor(criterion, state, changed, options={}) {
   const all=observedFields(state.guests);
   const fields=options.guestOnly?all.filter(f=>!f.family && f.field!=="party_size"):
     options.familyOnly?all.filter(f=>f.family||f.field==="party_size"):all;
-  if (!fields.some(f=>f.field===criterion.field))
+  if (criterion.field && !fields.some(f=>f.field===criterion.field))
     fields.push({field:criterion.field,values:[criterion.value].filter(x=>x!==null),numeric:NUMERIC(criterion.value)});
   const field=fields.find(f=>f.field===criterion.field);
   const control=node("fieldset","criteria-editor");
   const key=name=>name+(options.idSuffix || "");
   control.append(node("legend","","Criterion"));
   const set=(key,value)=>{const next={...criterion,[key]:value};changed(next);};
-  const row=line(pick("Field",fields.map(f=>[f.field,f.field]),criterion.field,value=>{
+  const row=line(choose("Field",fields.map(f=>[f.field,fieldLabel(f.field)]),criterion.field,value=>{
     const selected=fields.find(f=>f.field===value);
     const updated={subject:selected?.family||value==="party_size"?"family":"guest",
-      field:value,op:"==",value:selected?.values[0]??null};
+      field:value,op:"==",value:null};
     if (options.scope && updated.subject==="guest" && criterion.scope) updated.scope=criterion.scope;
     changed(updated);
-  },key("criterion-field")),pick("Operator",OPS.filter(op=>field?.numeric || !["<","<=",">",">="].includes(op))
-      .map(op=>[op,op]),criterion.op,value=>{
+  },key("criterion-field"),"Choose a field"),pick("Operator",OPS.filter(op=>field?.numeric || !["<","<=",">",">="].includes(op))
+      .map(op=>[op,OPERATORS[op]]),criterion.op,value=>{
         const next={...criterion,op:value};
         if(value==="in") next.value=Array.isArray(next.value)?next.value:[next.value].filter(v=>v!==null);
         else if(Array.isArray(next.value)) next.value=next.value[0] ?? null;
         if (["<","<=",">",">="].includes(value) && !NUMERIC(next.value))
-          next.value=field?.values.find(NUMERIC)??0;
+          next.value=null;
         changed(next);
       },key("criterion-op")));
   if (options.scope && criterion.subject==="guest")
@@ -372,7 +407,7 @@ function criterionEditor(criterion, state, changed, options={}) {
         if(value==="all") delete next.scope; else next.scope=value;
         changed(next);
       },key("criterion-scope")));
-  const valueControl=valuePicker(criterion,field,(key,value)=>set(key,value),key("criterion-value"),options.allowUnfiltered);
+  const valueControl=valuePicker(criterion,field,(key,value)=>set(key,value),key("criterion-value"));
   const advancedField=node("details","advanced-value");
   advancedField.append(node("summary","","Add custom criterion field"));
   advancedField.append(edit("Attribute key",criterion.field,value=>{
@@ -393,7 +428,7 @@ function multi(label,choices,values,change) {
   if (!choices.length) fieldset.append(node("span","muted","No options yet"));
   for (const [value,title] of choices) {
     const tag=node("label","check-inline");
-    const check=node("input");check.type="checkbox";check.checked=selected.includes(value);
+    const check=node("input");check.type="checkbox";check.value=String(value);check.checked=selected.includes(value);
     check.addEventListener("change",()=>change(check.checked?[...selected,value]:selected.filter(x=>x!==value)));
     tag.append(check,node("span","",title));fieldset.append(tag);
   }
@@ -404,11 +439,12 @@ function mechanismFields(rule,state,changed) {
   const commit=(field,value)=>{rule[field]=value;changed();};
   const namedParties=parties(state.guests);
   const locations=state.zones.map(z=>[z.id,z.name]);
-  const tables=state.tables.map(t=>[t.id,t.id+" · "+t.zone_id]);
-  const criterion=(options)=>criterionEditor(rule.criterion || makeCriterion(observedFields(state.guests)),
+  const floorNames=new Map(locations);
+  const tables=state.tables.map(t=>[t.id,(t.name || t.id)+" · "+(floorNames.get(t.zone_id) || "Unnamed floor")]);
+  const criterion=(options)=>criterionEditor(rule.criterion || makeCriterion(),
     state,value=>commit("criterion",value),options);
-  const fromGroups=()=>pick("Family",namedParties,rule.target,
-    value=>commit("target",value),"rule-target");
+  const fromGroups=()=>choose("Family",namedParties,rule.target,
+    value=>commit("target",value),"rule-target","Choose a family");
   switch(rule.mechanism) {
     case "split_quality":
       region.append(node("p","muted","Priority 1 is evaluated first. Terms at the same priority are added together. Chairs and sharing are counted only for split families."));
@@ -432,20 +468,20 @@ function mechanismFields(rule,state,changed) {
       break;
     case "own_attribute_grouping":
     case "criterion_pairs":
-      region.append(criterion({guestOnly:true,scope:true,allowUnfiltered:true,allScope:rule.mechanism==="criterion_pairs"}));break;
+      region.append(criterion({guestOnly:true,scope:true,allScope:rule.mechanism==="criterion_pairs"}));break;
     case "placement_by_criterion":
       region.append(criterion(),multi(rule.mode==="hard"?"Allowed floors":"Preferred floors",locations,rule.zones,v=>commit("zones",v)));break;
     case "property_fit":
     case "property_need":
       region.append(criterion(rule.mechanism==="property_fit"?{familyOnly:true}:{}),
-        pick("Table property",rulePropertyVocabulary(state.tables,rule.property)
-        .map(p=>[p,p==="small_group_priority"?"Small-party priority":p]),rule.property,v=>commit("property",v),"rule-property"));break;
+        choose("Table property",rulePropertyVocabulary(state.tables,rule.property)
+        .map(p=>[p,fieldLabel(p)]),rule.property,v=>commit("property",v),"rule-property","Choose a table property"));break;
     case "pair_relation":
-      region.append(line(pick("First family",namedParties,rule.targets?.[0],v=>{
-        commit("targets",[v,rule.targets?.[1] || v]);
-      }),pick("Second family",namedParties,rule.targets?.[1],v=>{
-        commit("targets",[rule.targets?.[0] || v,v]);
-      }),pick("Relation",[["together","Together"],["apart","Apart"]],rule.relation,v=>commit("relation",v))));
+      region.append(line(choose("First family",namedParties,rule.targets?.[0],v=>{
+        commit("targets",[v,rule.targets?.[1] || ""]);
+      },undefined,"Choose a family"),choose("Second family",namedParties,rule.targets?.[1],v=>{
+        commit("targets",[rule.targets?.[0] || "",v]);
+      },undefined,"Choose a different family"),pick("Relation",[["together","Together"],["apart","Apart"]],rule.relation,v=>commit("relation",v))));
       if(rule.relation==="together") region.append(node("p","muted rule-unit",
         "Together means the same table when the linked families fit. An oversized linked group may use connected adjacent tables."));
       break;
@@ -467,7 +503,8 @@ function mechanismFields(rule,state,changed) {
         "secondary small"));break;
     }
     case "locked_assignment":
-      region.append(line(fromGroups(),pick("Table",tables,rule.table,v=>commit("table",v))));break;
+      region.append(line(fromGroups(),choose("Table",tables,rule.table,v=>commit("table",v),
+        "rule-table","Choose a table")));break;
     case "priority_mark": {
       const grades=state.rules.filter(r=>r.mechanism==="priority_mark")
         .map(r=>r.grade || 1);
@@ -476,7 +513,7 @@ function mechanismFields(rule,state,changed) {
       region.append(line(pick("Selector",[["direct","One family"],["criterion","Matching families"]],
         rule.selector,value=>{
           rule.selector=value;
-          if(value==="criterion"&&!rule.criterion)rule.criterion=makeFamilyCriterion(observedFields(state.guests));
+          if(value==="criterion"&&!rule.criterion)rule.criterion=makeFamilyCriterion();
           changed();
         }),pick("Grade",choices,
         rule.grade||1,value=>commit("grade",Number(value)))));
@@ -494,9 +531,9 @@ function mechanismFields(rule,state,changed) {
           ["empty_seats","Empty chairs"],["count","Count matching guests"]];
         const fields=line(pick("Table fact",available,condition.fact,value=>{
           condition.fact=value;
-          if(value==="count")condition.criterion=makeCriterion(observedFields(state.guests));
+          if(value==="count")condition.criterion=makeCriterion();
           else delete condition.criterion;changed();
-        }),pick("Comparison",OPS.slice(0,-1).map(op=>[op,op]),condition.op,value=>{
+        }),pick("Comparison",OPS.slice(0,-1).map(op=>[op,OPERATORS[op]]),condition.op,value=>{
           condition.op=value;changed();
         }),edit("Count",condition.value,value=>{
           if(/^\d+$/.test(value)) {condition.value=Number(value);changed();}
@@ -506,7 +543,7 @@ function mechanismFields(rule,state,changed) {
         fields.classList.add("pattern-condition-row");
         if(index) region.append(node("span","condition-join","AND"));
         region.append(fields);
-        if(condition.fact==="count")region.append(criterionEditor(condition.criterion,
+        if(condition.fact==="count")region.append(criterionEditor(condition.criterion || makeCriterion(),
           state,value=>{condition.criterion=value;changed();},{guestOnly:true,idSuffix:index?"-condition-"+index:""}));
       });
       region.append(button("＋ Add condition","Add table condition",()=>{
@@ -685,7 +722,14 @@ export function renderGenericRules(state, actions) {
     }
     if(open){
       const body=node("div","rule-accordion-body");
-      const changedRule=()=>changed(rule.enabled!==false);
+      const changedRule=()=>{
+        // Never silently remove an existing requirement. Only the operator's
+        // Enable switch changes activation; the API still validates active rules.
+        const active=rule.enabled!==false;
+        const missing=active?incompleteRule(rule,state,spec):"";
+        changed(active);
+        if (missing) announce("Fix this active rule before optimizing. "+missing,true);
+      };
       if (issue) body.append(node("p","problem rule-input-hint",issue));
       if(hasCurrentScore && rule.enabled!==false) {
         for(const field of state.plan.criterion_states || []) {
@@ -733,9 +777,9 @@ export function renderGenericRules(state, actions) {
         const priority = rule.mechanism==="split_term"?
           " Split-count minimization is attempted before ordinary preferences.":
           rule.mechanism==="holes_term"?" Empty chairs are a fill-efficiency preference.":
-          " Ordinary weights can trade off.";
+          "";
         body.append(node("p","muted rule-unit",(rule.polarity==="penalty"?"Subtract":"Add")+" "+rule.weight+
-          (rule.weight===1?" point ":" points ")+unit+"."+priority));
+          (rule.weight===1?" point ":" points ")+unit+"."+priority+" "+POINTS_TRADEOFF));
       }
       body.append(mechanismFields(rule,state,changedRule));
       const tools=line(button("⧉ Duplicate","Duplicate "+rule.name+" as an inactive draft",()=>{

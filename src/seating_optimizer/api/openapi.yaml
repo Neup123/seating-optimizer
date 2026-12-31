@@ -705,6 +705,10 @@ components:
         total_score: {type: [integer, 'null']}
         assignments: {type: array, items: {$ref: '#/components/schemas/Assignment'}}
         tables: {type: array, items: {$ref: '#/components/schemas/TableUsage'}}
+        zone_names:
+          type: object
+          description: Human-readable floor names keyed by the stable zone IDs used for references.
+          additionalProperties: {type: string}
         score_breakdown: {type: array, items: {$ref: '#/components/schemas/ScoreItem'}}
         pattern_matches:
           type: array
@@ -1108,6 +1112,10 @@ components:
         total_score: {type: [integer, 'null']}
         assignments: {type: array, items: {$ref: '#/components/schemas/Assignment'}}
         tables: {type: array, items: {$ref: '#/components/schemas/TableUsage'}}
+        zone_names:
+          type: object
+          description: Human-readable floor names keyed by the stable zone IDs used for references.
+          additionalProperties: {type: string}
         score_breakdown: {type: array, items: {$ref: '#/components/schemas/ScoreItem'}}
         pattern_matches:
           type: array

@@ -6,7 +6,7 @@ const disjoint = (a, b, gap = 8) =>
   a.x + a.width + gap <= b.x || b.x + b.width + gap <= a.x ||
   a.y + a.height + gap <= b.y || b.y + b.height + gap <= a.y;
 
-test("new tables occupy usable non-overlapping slots in row-first order", () => {
+test("new tables occupy usable non-overlapping slots across the floor", () => {
   const floor = { width: 700, height: 450, tables: [] };
   for (let i = 0; i < 12; i++) {
     const position = nextFreeTablePosition(floor, 160, 125);
@@ -15,9 +15,8 @@ test("new tables occupy usable non-overlapping slots in row-first order", () => 
     assert.ok(floor.tables.every(other => disjoint(drawing, other)));
     floor.tables.push(drawing);
   }
-  assert.deepEqual(floor.tables[0].x, 8);
-  assert.deepEqual(floor.tables[0].y, 8);
   assert.ok(floor.tables[1].x > floor.tables[0].x);
+  assert.ok(floor.tables[1].y > floor.tables[0].y, "second table should not cluster in the first row");
 });
 
 test("placement considers manually moved drawings and rejects full floors", () => {

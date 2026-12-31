@@ -18,12 +18,13 @@ from seating_optimizer import (
     Plan, Problem, Table, Zone, VenueLayout, VenueConfiguration, SvgFloorBundle, import_layout_files,
     import_registrations, render_floor_pdf, render_floor_svg, render_table_cards_pdf,
     render_json, render_table, render_people_list_html, render_table_list_html, render_not_seated_list_html,
-    solve, preview_registrations, rule_catalog,
+    solve, solve_generic, preview_registrations, rule_catalog,
     ImportPreview, RuleCatalog,
 )
 from seating_optimizer.importer import ImportResult
 from seating_optimizer.generic_rules import mechanism_catalog
-from seating_optimizer.generic_solver import (GenericProblem, GenericPlan, GenericVenueConfiguration, solve_generic)
+from seating_optimizer.generic_solver import GenericProblem, GenericPlan, GenericVenueConfiguration
+from seating_optimizer.plan_presentation import add_floor_names
 from seating_optimizer.rule_migration import migrate_configuration
 from seating_optimizer.reassignment import ReassignRequest, ReassignResponse, propose_reassignment
 from seating_optimizer.models import ManualInstruction, Model, PLAN_SOLVE_STATUSES, status_capabilities
@@ -317,7 +318,10 @@ def create_app() -> FastAPI:
     @app.post("/v1/reassign/options", response_model=ReassignResponse)
     def reassignment_options(request: ReassignRequest) -> ReassignResponse:
         try:
-            return propose_reassignment(request)
+            response = propose_reassignment(request)
+            for option in response.options:
+                add_floor_names(option.plan, request.problem.zones)
+            return response
         except (KeyError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 

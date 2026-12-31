@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 
 from .models import Plan
-from .display import counted, party_lines, party_totals
+from .display import counted, floor_name, party_lines, party_totals
 from .list_exports import render_people_list_html, render_table_list_html, render_not_seated_list_html
 from .print_exports import render_floor_pdf, render_floor_svg, render_table_cards_pdf
 
@@ -21,7 +21,7 @@ def render_table(plan: Plan) -> str:
     totals = party_totals(plan)
     for table in plan.tables:
         lines.append("")
-        lines.append(f"Table {table.table_id} | Zone {table.zone_id} | "
+        lines.append(f"Table {table.table_id} | Zone {floor_name(plan, table.zone_id)} | "
                      f"{table.occupied}/{table.capacity} chairs | {counted(table.empty_seats, 'empty chair')}")
         for entry in plan.assignments:
             if entry.table_id == table.table_id:

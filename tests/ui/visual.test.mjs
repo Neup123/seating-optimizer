@@ -112,11 +112,18 @@ test("guest import shows detected headers, lets owner override mapping, and neve
   await until(() => !!$("#map-participant"));
   assert.equal($("#map-participant").value, "name");
   assert.match(root.textContent, /Spreadsheet sample/);
+  assert.match($("#guest-file-trigger").textContent, /Choose guest file/);
+  assert.equal($("#preview-mapping").textContent, "Confirm preview");
+  assert.equal($("#import-guests").textContent, "Import guests");
+  click($("#import-guests"));
+  await until(() => root.textContent.includes("Confirm the preview before importing."));
+  assert.equal(calls.filter(([path]) => path === "/v1/import").length, 0);
   setValue($("#map-count"), "group_id", dom.window);
   click($("#preview-mapping"));
-  await until(() => calls.some(([path,p]) => path === "/v1/import/preview" && p.mapping?.Count === "group_id"));
-  await until(() => root.textContent.includes("Mapping checked by the API"));
+  await until(() => root.textContent.includes("Import blocked: Map a column to Party size"));
   setValue($("#map-count"), "size", dom.window);
+  click($("#preview-mapping"));
+  await until(() => root.textContent.includes("Preview confirmed. You can now import the guests."));
   click($("#import-guests"));
   await until(() => root.textContent.includes("Import blocked"));
   assert.equal(app.state.guests.length, 0);
@@ -157,6 +164,8 @@ test("Group name is available as an import mapping target and sent to the API", 
   assert.ok(Array.from(picker.options).some(o =>
     o.value === "group_name" && o.textContent === "Group name"));
   setValue(picker, "group_name", dom.window);
+  click($("#preview-mapping"));
+  await until(() => $("#notice")?.textContent.includes("Preview confirmed."));
   click($("#import-guests"));
   await until(() => app.state.guests.length === 1);
   const importCall = calls.filter(([path]) => path === "/v1/import").at(-1)[1];
@@ -241,7 +250,7 @@ test("criterion field and value controls come from imported guest attributes and
   for(const field of ["language","mobility","age","party_size","min(age)","max(age)","any(age)","youngest_age(family)"])
     assert.ok(fields.includes(field),"missing "+field);
   setValue($("#criterion-field"),"language",dom.window);
-  assert.deepEqual([...$("#criterion-value").options].map(o=>JSON.parse(o.value)),["English","Greek"]);
+  assert.deepEqual([...$("#criterion-value").options].map(o=>JSON.parse(o.value)),[null,"English","Greek"]);
   setValue($("#criterion-value"),JSON.stringify("Greek"),dom.window);
   assert.deepEqual(app.state.rules[0].criterion,{subject:"guest",field:"language",op:"==",value:"Greek"});
   setValue($("#criterion-field"),"youngest_age(family)",dom.window);
@@ -327,7 +336,7 @@ test("table property vocabulary is shared between rules and the venue editor",as
   const {app,dom,$}=await setup();seed(app);
   chooseMechanism(app,$,dom,"venue","property_need");
   const properties=[...$("#rule-property").options].map(o=>o.value);
-  assert.deepEqual(properties,["accessible","near_window","quiet_corner"]);
+  assert.deepEqual(properties,["","accessible","near_window","quiet_corner"]);
   setValue($("#rule-property"),"quiet_corner",dom.window);
   assert.equal(app.state.rules[0].property,"quiet_corner");
   app.show("map");
@@ -495,12 +504,12 @@ test("F1/U14: 43 guests, seven tables and six migrated rules show the +6 named p
   assert.equal(app.state.tables.length,0); // Seven tables are API plan facts, not fabricated venue state.
   assert.equal(app.state.plan.tables.length,7);
   assert.equal(app.state.rules.length,6);
-  assert.match($(".score-breakdown").textContent,/Place matching guests on floors: language is Hebrew: \+6 points/);
+  assert.match($(".score-breakdown").textContent,/Place matching guests on floors: Language is Hebrew: \+6 points/);
   assert.doesNotMatch($(".score-breakdown").textContent,/hebrew-upper-preference|Unnamed consideration/);
   assert.match(root.textContent,/No assignment-specific score — see plan breakdown/);
   click($('.plan-entry [title="Details"]'));
   assert.match($(".plan-details").textContent,/Plan-wide scoring \(not attributed to this family\)/);
-  assert.match($(".plan-details").textContent,/language is Hebrew: \+6 points/);
+  assert.match($(".plan-details").textContent,/Language is Hebrew: \+6 points/);
   assert.doesNotMatch($(".plan-details").textContent,/No matching rule records/);
 });
 
@@ -707,7 +716,10 @@ test("venue editor uses compact searchable rows and stable readable table names"
   assert.equal($$(".table-row-details").length,1);
   assert.ok($(".table-row-details summary").textContent.includes("G1"));
   assert.equal($("#new-table-id").value,"T3");
-  assert.ok($(".table-advanced"),"rare attributes are under an advanced disclosure");
+  assert.ok($(".table-advanced"),"shape and optional priorities stay under disclosure");
+  assert.ok($("#new-table-properties-accessible"),"Accessible is available before entering any custom tag");
+  assert.equal($("#new-table-properties-accessible").closest("details"),null);
+  assert.equal($("#new-table-properties-accessible").checked,false);
   setValue($("#table-G1-name"),"Near entrance",dom.window);
   await until(()=>app.state.tables.find(t=>t.id==="G1")?.name==="Near entrance");
   assert.equal(app.state.tables[0].id,"G1","display rename never breaks linked table ID");
@@ -890,13 +902,15 @@ test("incomplete rules cannot be enabled; catalog restricts structural polarity"
   chooseMechanism(app,$,dom,"intra","split_term");
   assert.deepEqual([...$("#rule-polarity-0").options].map(o=>o.value),["penalty"]);
   chooseMechanism(app,$,dom,"inter","pair_relation");
-  const second=[...document.querySelectorAll("label")].find(el=>el.textContent.startsWith("Second family")).querySelector("select");
+  let first=$('select[aria-label="First family"]');
+  setValue(first,first.options[1].value,dom.window);
+  const second=$('select[aria-label="Second family"]');
   setValue(second,app.state.rules[1].targets[0],dom.window);
   assert.equal($("#rule-enabled-1").disabled,true);
   assert.match($(".rule-input-hint").textContent,/two different families/);
   chooseMechanism(app,$,dom,"venue","property_fit");
   assert.equal(app.state.rules[2].criterion.subject,"family");
-  assert.ok([...$("#criterion-field").options].every(o=>o.value==="party_size"||o.value.includes("(")));
+  assert.ok([...$("#criterion-field").options].every(o=>!o.value||o.value==="party_size"||o.value.includes("(")));
 });
 
 test("Rules can solve via one shared v2 path and show exact current points, never stale points",async()=>{
@@ -955,5 +969,81 @@ test("pair selection controls have stable accessible labels independent of selec
   const first=$('select[aria-label="First family"]');
   const second=$('select[aria-label="Second family"]');
   assert.ok(first);assert.ok(second);
-  assert.notEqual(first.value,second.value);
+  assert.equal(first.value,"");
+  assert.equal(second.value,"");
+  setValue(first,first.options[1].value,dom.window);
+  assert.equal($('select[aria-label="Second family"]').value,"");
+});
+
+test("new rule selectors are unset and incomplete edits do not silently disable an active rule",async()=>{
+  const {app,dom,$}=await setup();seed(app);
+  app.state.guests[0].attributes.clan="Brown";
+  chooseMechanism(app,$,dom,"inter","criterion_pairs");
+  assert.equal($("#criterion-field").selectedOptions[0].textContent,"Choose a field");
+  assert.equal($("#criterion-value").selectedOptions[0].textContent,"Any known value");
+  assert.equal($("#criterion-value").value,"null");
+  assert.equal($("#rule-enabled-0").checked,false);
+  assert.equal($("#rule-enabled-0").disabled,true);
+  assert.match($(".rule-unit").textContent,/More points make this preference count more/);
+  setValue($("#criterion-field"),"clan",dom.window);
+  assert.equal($("#criterion-field").selectedOptions[0].textContent,"Clan");
+  assert.equal(app.state.rules[0].criterion.value,null);
+  assert.match($(".rule-summary").textContent,/Clan: any known value/);
+  assert.deepEqual([...$("#criterion-op").options].map(o=>o.textContent),["is","is not","is one of"]);
+  click($("#rule-enabled-0"));
+  assert.equal(app.state.rules[0].enabled,true);
+  setValue($("#criterion-op"),"!=",dom.window);
+  assert.equal(app.state.rules[0].criterion.value,null);
+  assert.equal($("#criterion-value").selectedOptions[0].textContent,"Choose a value");
+  assert.equal(app.state.rules[0].enabled,true);
+  assert.equal($("#rule-enabled-0").checked,true);
+  assert.match($("#notice").textContent,/Fix this active rule before optimizing/);
+
+  chooseMechanism(app,$,dom,"venue","locked_assignment");
+  assert.equal($("#rule-target").selectedOptions[0].textContent,"Choose a family");
+  assert.equal($("#rule-table").selectedOptions[0].textContent,"Choose a table");
+  assert.equal($("#rule-enabled-1").disabled,true);
+  assert.match($('[data-rule-id="rule-2"] .rule-summary').textContent,/Choose a family and table/);
+  setValue($("#rule-target"),$("#rule-target").options[1].value,dom.window);
+  assert.equal($("#rule-table").value,"");
+  setValue($("#rule-table"),"G1",dom.window);
+  assert.equal($("#rule-enabled-1").disabled,false);
+  assert.equal($("#rule-enabled-1").checked,false);
+
+  chooseMechanism(app,$,dom,"venue","property_need");
+  assert.equal($("#rule-property").selectedOptions[0].textContent,"Choose a table property");
+  setValue($("#criterion-field"),"mobility",dom.window);
+  assert.equal($("#criterion-field").selectedOptions[0].textContent,"Mobility needs");
+  assert.equal($("#criterion-value").value,"null");
+  assert.equal($("#rule-enabled-2").disabled,true);
+  setValue($("#rule-property"),"accessible",dom.window);
+  assert.equal($("#rule-enabled-2").disabled,false);
+  assert.equal($("#rule-enabled-2").checked,false);
+
+  chooseMechanism(app,$,dom,"venue","placement_by_criterion");
+  assert.deepEqual(app.state.rules[3].zones,[]);
+  setValue($("#criterion-field"),"any(age)",dom.window);
+  assert.equal($("#criterion-value").selectedOptions[0].textContent,"Choose a value");
+  assert.equal($("#rule-enabled-3").disabled,true);
+});
+
+
+test("floor creation requires a visible name and explains canvas units", async () => {
+  const {app, dom, $, root} = await setup();
+  app.show("map");
+  const name = $('#floor-form input[name="name"]');
+  assert.equal(name.value, "");
+  assert.match(name.placeholder, /^e\.g\./);
+  assert.match($("#floor-form").textContent, /Canvas width \(map units\)/);
+  assert.match($("#floor-dimensions-help").textContent, /drawing size and proportions/);
+  click($("#add-floor"));
+  assert.match($("#floor-form-error").textContent, /Enter a floor name/);
+  assert.equal($("#floor-form-error").hidden, false);
+  assert.equal(app.state.zones.length, 0);
+  name.value = "Garden Hall";
+  name.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  click($("#add-floor"));
+  assert.deepEqual(app.state.zones, [{id:"floor-1",name:"Garden Hall"}]);
+  assert.match(root.textContent, /Added floor: Garden Hall/);
+  assert.equal($("#map-editor-svg").getAttribute("aria-label"), "Interactive table layout for Garden Hall");
 });

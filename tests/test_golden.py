@@ -120,7 +120,7 @@ def test_golden_120_guests_floor_maps_and_family_cards():
     assert len(cards.pages) == len(plan.tables) == 12
     for floor, page in zip(("ground", "first"), floor_pdf.pages):
         text = page.extract_text()
-        assert f"Floor: {floor}" in text
+        assert f"Floor: {plan.zone_names[floor]}" in text
         for group in plan.assignments:
             if found[group.group_id].startswith("G-" if floor == "ground" else "F-"):
                 assert group.group_id in text

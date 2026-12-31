@@ -490,6 +490,8 @@ class Plan(Model):
     total_score: int | None = None
     assignments: list[Assignment] = Field(default_factory=list)
     tables: list[TableUsage] = Field(default_factory=list)
+    # Floor labels are display metadata. References remain stable zone IDs.
+    zone_names: dict[str, str] = Field(default_factory=dict)
     score_breakdown: list[ScoreItem] = Field(default_factory=list)
     pattern_matches: list[PatternMatch] = Field(default_factory=list)
     compromises: list[Compromise] = Field(default_factory=list)

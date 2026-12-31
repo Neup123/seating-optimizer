@@ -520,3 +520,9 @@ pre{padding:17px;white-space:pre-wrap;overflow-wrap:anywhere;background:#162e3b;
 .split-term legend{font-weight:650;font-size:13px;color:#49616e;padding:0 5px}
 .score-breakdown li>ul{margin:5px 0 4px 12px}
 .score-breakdown li>ul li{font-weight:500}
+
+/* These import steps need words, not only an icon tooltip. */
+.action-with-icon{display:inline-flex;align-items:center;gap:7px}
+#floor-form{align-items:end}
+#floor-form-error{margin-top:10px}
+#floor-form [aria-invalid=true]{border-color:#c14e32}

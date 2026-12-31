@@ -30,10 +30,17 @@ async function drag(page, element, dx, dy) {
 }
 async function addMarker(page) {
   await page.locator("#start-room-marker").click();
-  const bg=page.locator("#map-editor-svg > rect").first();
-  const b=await bg.boundingBox();
-  await bg.click({position:{x:b.width*0.05,y:b.height*0.75}});
-  await bg.click({position:{x:b.width*0.95,y:b.height*0.75}});
+  const map=page.locator("#map-editor-svg");
+  const bg=map.locator(":scope > rect").first();
+  // Marker clicks belong to the SVG, including points over a table. Targeting
+  // its background rectangle would wait forever when a table occupies a point.
+  for(const fraction of [0.05,0.95]){
+    const [frame,b]=await Promise.all([map.boundingBox(),bg.boundingBox()]);
+    if(!frame||!b)throw Error("Marker canvas unavailable");
+    await map.click({position:{
+      x:b.x-frame.x+b.width*fraction,y:b.y-frame.y+b.height*0.75
+    },timeout:5000});
+  }
   await expect(page.locator(".room-marker")).toHaveCount(1); // draft preview
   await page.locator("#save-room-marker").click();
   await expect(page.locator("#notice")).toContainText("Room markings saved");

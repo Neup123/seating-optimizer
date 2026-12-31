@@ -102,6 +102,8 @@ test("230 guests: operator venue, rules, solve, move, overflow, export and reloa
   await expect(loc(page,"map-guest-name")).toHaveValue("name");
   await expect(loc(page,"map-party-size")).toHaveValue("size");
   await pairedShot(page,info,"01-detected-import",{anchor:"map-guest-name"});
+  await page.locator("#preview-mapping").click();
+  await expect(page.locator("#notice")).toContainText("Preview confirmed.");
   await loc(page,"import-guests").click();
   await expect(loc(page,"notice")).toContainText("Imported 230 guests");
   await loc(page,"nav-map").click();

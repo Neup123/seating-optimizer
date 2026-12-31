@@ -10,8 +10,28 @@ from .models import (
     TableDrawing, VenueLayout, VenueConfiguration, validate_layout_references,
     ScoreItem, SolverConfig, Table, TableUsage, Zone,
 )
-from .solver import solve as solve_legacy
-from .generic_solver import GenericProblem, GenericPlan, GenericVenueConfiguration, UnseatedReason, solve_generic
+from .solver import solve as _solve_legacy
+from .generic_solver import (
+    GenericProblem, GenericPlan, GenericVenueConfiguration, UnseatedReason,
+    solve_generic as _solve_generic,
+)
+from .plan_presentation import add_floor_names, add_hard_rule_reasons
+
+
+def solve_legacy(problem: Problem) -> Plan:
+    plan = _solve_legacy(problem)
+    add_floor_names(plan, problem.zones)
+    return plan
+
+
+def solve_generic(problem: GenericProblem | Problem) -> GenericPlan:
+    # Normalize through the same existing v1 migration before solving.
+    normalized = problem if isinstance(problem, GenericProblem) else GenericProblem.from_v1(problem)
+    plan = _solve_generic(normalized)
+    add_floor_names(plan, normalized.zones)
+    add_hard_rule_reasons(plan, normalized, normalized.rules)
+    return plan
+
 
 def solve(problem, *, engine="auto"):
     """Use v2 for GenericProblem, legacy for v1; engine overrides explicitly."""

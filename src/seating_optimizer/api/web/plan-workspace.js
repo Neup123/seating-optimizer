@@ -50,6 +50,11 @@ function tableLabel(plan, id) {
 function floorOf(plan, assignment) {
   return tableOf(plan, assignment.table_id)?.zone_id || "";
 }
+export function floorDisplayName(plan, id, zones = []) {
+  const name = Object.hasOwn(plan?.zone_names || {}, id) ? plan.zone_names[id] : null;
+  return (typeof name === "string" && name.trim()) ||
+    zones.find(zone => zone.id === id)?.name?.trim() || id || "Unspecified floor";
+}
 function memberNames(assignment, partyMembers) {
   const names = partyMembers(assignment);
   return names.length === (assignment.guest_ids || []).length ? names : [];
@@ -63,7 +68,9 @@ export function renderPlanWorkspace(state, {
   const area = el("div", "plan-workspace");
   const totals = partyTotals(plan);
   const assignments = plan.assignments || [];
-  const floors = [...new Set((plan.tables || []).map(table => table.zone_id || ""))];
+  const floorName = id => floorDisplayName(plan, id, state.zones || []);
+  const floors = [...new Set([...(plan.layout?.floors || []), ...(plan.tables || [])]
+    .map(item => item.zone_id || ""))];
   const selectItem = (kind, id) => {
     state.selectedPlanItem = togglePlanSelection(state.selectedPlanItem, kind, id);
     state.reassignMode = null;
@@ -97,7 +104,7 @@ export function renderPlanWorkspace(state, {
   const matches = a => {
     if (state.workspaceFloor && floorOf(plan, a) !== state.workspaceFloor) return false;
     if (!query) return true;
-    return [partyName(a), a.table_id, floorOf(plan, a),
+    return [partyName(a), a.table_id, floorName(floorOf(plan, a)),
       ...(a.guest_names || []), ...(a.reasons || []).map(r => r.description)]
       .some(value => String(value || "").toLocaleLowerCase().includes(query));
   };
@@ -188,7 +195,7 @@ export function renderPlanWorkspace(state, {
         }, "reassign-place-type"));
         const locations = state.reassignPlaceType === "table"
           ? (plan.tables || []).map(t => [t.table_id, tableLabel(plan, t.table_id)])
-          : [...new Set((plan.tables || []).map(t => t.zone_id))].map(zone => [zone, zone]);
+          : [...new Set((plan.tables || []).map(t => t.zone_id))].map(zone => [zone, floorName(zone)]);
         editor.append(choice(isMove ? "Destination" : "Excluded place", locations,
           state.reassignPlaceId || "", value => {
             state.reassignPlaceId = value; state.reassignResponse = null; refresh();
@@ -273,7 +280,7 @@ export function renderPlanWorkspace(state, {
         (item.action === "unseat" ? "Not seated" :
           item.action === "pin_placement" ? "Confirmed placement" :
           (item.action === "not_here" ? "Not here: " : "Move to: ") +
-          item.place_type + " " + item.place_id) +
+          item.place_type + " " + (item.place_type === "table" ? item.place_id : floorName(item.place_id))) +
         (item.allow_split ? " · splitting permitted" : "")));
       line.append(clicker("Remove direction", () => removeInstruction(item.id),
         "quiet small", "remove-instruction-" + item.id));
@@ -299,7 +306,7 @@ export function renderPlanWorkspace(state, {
     });
     search.append(input);
     toolbar.append(search,
-      choice("Floor", [["", "All floors"], ...floors.map(f => [f, f || "Unspecified"])],
+      choice("Floor", [["", "All floors"], ...floors.map(f => [f, floorName(f)])],
         state.workspaceFloor || "", value => { state.workspaceFloor = value; refresh(); }, "plan-filter-floor"),
       choice("Sort", [["table", "Table"], ["name", "Party name"], ["size", "Party size"]],
         state.workspaceSort || "table", value => { state.workspaceSort = value; refresh(); }, "plan-sort"));
@@ -314,9 +321,7 @@ export function renderPlanWorkspace(state, {
       (people.length ? people.join(", ") : (a.guest_ids || []).length + " registered " +
       ((a.guest_ids || []).length === 1 ? "person" : "people"))));
     const ruleIds = new Set((a.reasons || []).map(reason => reason.rule_id));
-    const related = (state.rules || []).filter(rule => ruleIds.has(rule.id) ||
-      (rule.mechanism === "locked_assignment" && (rule.target === a.group_id ||
-        (a.guest_ids || []).includes(rule.target))));
+    const related = (state.rules || []).filter(rule => ruleIds.has(rule.id));
     const members = el("div", "plan-members");
     (a.guest_ids || []).forEach((id, index) => {
       const member = el("label","plan-person-check");
@@ -363,7 +368,7 @@ export function renderPlanWorkspace(state, {
     else {
       const reasons = el("ul");
       for (const reason of a.reasons) reasons.append(el("li", "",
-        reason.description + " (" + Number(reason.points || 0).toFixed(2) + " points)"));
+        reason.description + (Number(reason.points) ? " (" + Number(reason.points).toFixed(2) + " points)" : "")));
       details.append(reasons);
     }
     return details;
@@ -413,7 +418,7 @@ export function renderPlanWorkspace(state, {
     check.addEventListener("change",()=>selectItem("party",a.group_id));
     party.append(check,el("span","",nameFor(a)));
     line.append(party, el("span", "muted", tableLabel(plan, a.table_id) +
-      " · " + (floorOf(plan, a) || "Unspecified floor")));
+      " · " + floorName(floorOf(plan, a))));
     line.append(clicker("Not here", () => chooseIntent(a, "not_here"),
       "quiet small"));
     line.append(clicker("Move to", () => chooseIntent(a, "move_to"),
@@ -446,7 +451,7 @@ export function renderPlanWorkspace(state, {
     const holder = el("section", variant === "cards" ? "working-table-card" : "working-table-section");
     holder.dataset.tableId = t.table_id;
     holder.append(el("h3", "", tableLabel(plan, t.table_id)),
-      el("p", "muted", (t.zone_id || "Unspecified floor") + " · " +
+      el("p", "muted", floorName(t.zone_id) + " · " +
         t.occupied + "/" + t.capacity + " chairs · " + t.empty_seats + " empty"));
     const items = sorted(assignments.filter(a => a.table_id === t.table_id && matches(a)));
     if (!items.length) holder.append(el("p", "muted", "No matching parties at this table."));
@@ -455,8 +460,8 @@ export function renderPlanWorkspace(state, {
   }
 
   if (state.view === "floor") {
-    const active = state.focusedFloor || floors[0] || "";
-    const switcher = choice("Floor", floors.map(f => [f, f || "Unspecified floor"]),
+    const active = floors.includes(state.focusedFloor) ? state.focusedFloor : floors[0] || "";
+    const switcher = choice("Floor", floors.map(f => [f, floorName(f)]),
       active, value => { state.focusedFloor = value; state.focusedTableId = ""; refresh(); }, "plan-floor-select");
     area.append(switcher);
     const layout = (plan.layout?.floors || []).find(f => f.zone_id === active);
@@ -465,7 +470,7 @@ export function renderPlanWorkspace(state, {
       svg.id = "working-floor-svg";
       svg.setAttribute("viewBox", "0 0 " + layout.width + " " + layout.height);
       svg.setAttribute("role", "img");
-      svg.setAttribute("aria-label", "Interactive floor layout for " + active);
+      svg.setAttribute("aria-label", "Interactive floor layout for " + floorName(active));
       appendRoomMarkers(svg, layout.room_markers || []);
       for (const drawing of layout.tables || []) {
         const table = tableOf(plan, drawing.table_id);
@@ -534,7 +539,7 @@ export function renderPlanWorkspace(state, {
     if (state.view === "people-floor") {
       for (const floor of floors) {
         const section = el("section", "working-table-section");
-        section.append(el("h3", "", floor || "Unspecified floor"));
+        section.append(el("h3", "", floorName(floor)));
         const matching = items.filter(a => floorOf(plan, a) === floor);
         for (const a of matching) section.append(assignmentRow(a, true));
         if (!matching.length) section.append(el("p", "muted", "No matching people."));

@@ -59,12 +59,15 @@ test("duplicate target mapping warns before import, blocks it, and allows correc
   };
   change($("#map-secondary-language"), "attribute.language");
   assert.match(root.textContent, /Multiple columns mapped to attribute\.language/);
-  assert.equal($("#import-guests").disabled, true);
   $("#import-guests").click();
+  assert.match($("#notice").textContent, /Resolve the duplicate column mappings/);
   assert.equal(calls.filter(call => call.path === "/v1/import").length, 0);
 
   change($("#map-secondary-language"), "");
-  assert.equal($("#import-guests").disabled, false);
+  $("#import-guests").click();
+  assert.match($("#notice").textContent, /Confirm the preview before importing/);
+  $("#preview-mapping").click();
+  await until(() => $("#notice")?.textContent.includes("Preview confirmed."));
   $("#import-guests").click();
   await until(() => app.state.guests.length === 1);
   assert.equal(app.state.guests[0].name, "Alice");
