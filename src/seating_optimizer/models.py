@@ -6,8 +6,10 @@ from math import isfinite
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from .attributes import AttributeScalar, normalize_attributes
 from .pattern_rules import validate_pattern
 from .room_geometry import validate_outline, rectangle_inside
+from .rule_metadata import RuleColor, RuleIcon
 from .split_quality import split_terms
 
 
@@ -15,25 +17,32 @@ class Model(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class Zone(Model):
-    id: str
-    name: str
-
-
-def _clean_properties(values: list[str]) -> list[str]:
-    """Normalize whitespace but do not assign scoring to passive table tags."""
+def _clean_properties(values: list[str], label: str = "Table") -> list[str]:
+    """Normalize whitespace but never assign scoring to passive venue tags."""
     tags: list[str] = []
     seen: set[str] = set()
     for value in values:
         name = value.strip()
         if not name:
-            raise ValueError("Table property names must be nonempty")
+            raise ValueError(f"{label} property names must be nonempty")
         key = name.casefold()
         if key in seen:
-            raise ValueError(f"Duplicate table property {name!r}")
+            raise ValueError(f"Duplicate {label.lower()} property {name!r}")
         seen.add(key)
         tags.append(name)
     return tags
+
+
+class Zone(Model):
+    id: str
+    name: str
+    # Canonical solver-facing floor tags; not implicit placement constraints.
+    properties: list[str] = Field(default_factory=list)
+
+    @field_validator("properties")
+    @classmethod
+    def valid_properties(cls, values: list[str]) -> list[str]:
+        return _clean_properties(values, "Floor")
 
 
 class Table(Model):
@@ -80,6 +89,8 @@ class TableDrawing(Model):
 
 class FloorLayout(Model):
     zone_id: str
+    # Portable geometry mirror; Zone owns the solver-facing floor attributes.
+    properties: list[str] = Field(default_factory=list)
     width: float = Field(gt=0, le=10000)
     height: float = Field(gt=0, le=10000)
     # Optional polygon in canvas coordinates; omitted for legacy rectangle rooms.
@@ -88,6 +99,11 @@ class FloorLayout(Model):
     room_markers: list[tuple[tuple[float, float], tuple[float, float]]] = Field(
         default_factory=list, max_length=100)
     tables: list[TableDrawing] = Field(default_factory=list)
+
+    @field_validator("properties")
+    @classmethod
+    def valid_properties(cls, values: list[str]) -> list[str]:
+        return _clean_properties(values, "Floor")
 
     @model_validator(mode="after")
     def valid_positions(self) -> "FloorLayout":
@@ -140,6 +156,42 @@ def validate_layout_references(layout: VenueLayout, zones: list[Zone], tables: l
                 raise ValueError(f"Table {drawing.table_id} belongs to {table_zones[drawing.table_id]}, not {floor.zone_id}")
 
 
+def mirror_missing_floor_properties(layout: VenueLayout, zones: list[Zone]) -> VenueLayout:
+    """Fill omitted old geometry metadata from canonical floors, not explicit edits.
+
+    Explicit properties (even []) remain meaningful on layout-file import.
+    Copy only affected floor/layout records so validation never mutates the
+    caller's input model. Full configuration validation checks consistency
+    separately; a geometry import may intentionally supply new floor tags.
+    """
+    by_id = {zone.id: zone.properties for zone in zones}
+    floors = [
+        floor.model_copy(update={"properties": list(by_id[floor.zone_id])})
+        if (floor.zone_id in by_id and "properties" not in floor.model_fields_set
+            and by_id[floor.zone_id])
+        else floor
+        for floor in layout.floors
+    ]
+    if all(before is after for before, after in zip(layout.floors, floors)):
+        return layout
+    return layout.model_copy(update={"floors": floors})
+
+
+def validate_floor_drawing_metadata(layout: VenueLayout, zones: list[Zone]) -> None:
+    """A complete configuration must not have contradictory floor tag copies."""
+    by_id = {zone.id: zone for zone in zones}
+    for floor in layout.floors:
+        zone = by_id.get(floor.zone_id)
+        if zone is None:
+            continue  # validate_layout_references handles unknown zones
+        if [tag.casefold() for tag in floor.properties] != [
+            tag.casefold() for tag in zone.properties
+        ]:
+            raise ValueError(
+                f"Floor {zone.id} property tags differ between solver zone and floor layout"
+            )
+
+
 def validate_table_drawing_metadata(layout: VenueLayout, tables: list[Table]) -> None:
     """At configuration boundaries Table owns scoring tags; drawings mirror them."""
     by_id = {table.id: table for table in tables}
@@ -188,6 +240,8 @@ class VenueConfiguration(Model):
             table.id for table in self.tables
         }:
             raise ValueError("Each configured table must have a layout drawing")
+        self.layout = mirror_missing_floor_properties(self.layout, self.zones)
+        validate_floor_drawing_metadata(self.layout, self.zones)
         validate_table_drawing_metadata(self.layout, self.tables)
         return self
 
@@ -198,7 +252,12 @@ class Guest(Model):
     group_id: str | None = None
     group_name: str | None = None  # Human-readable registration/party name.
     requires_chair: bool = Field(default=True, strict=True)  # False for a lap infant.
-    attributes: dict[str, str | int | float | bool] = Field(default_factory=dict)
+    attributes: dict[str, AttributeScalar] = Field(default_factory=dict)
+
+    @field_validator("attributes")
+    @classmethod
+    def normalized_attributes(cls, values: dict[str, AttributeScalar]) -> dict[str, AttributeScalar]:
+        return normalize_attributes(values)
 
 
 def chairs_needed(members: list[Guest]) -> int:
@@ -219,6 +278,10 @@ class Rule(Model):
     # Legacy rule records omit these fields and remain enabled by default.
     name: str = ""
     description: str = ""
+    # Portable card appearance only. "auto" preserves previous saved rules
+    # and delegates to their scope-specific presentation defaults.
+    color: RuleColor = "auto"
+    icon: RuleIcon = "auto"
     enabled: bool = Field(default=True, strict=True)
 
     @property
@@ -398,6 +461,11 @@ class Problem(Model):
             raise ValueError("A temporary placement names an unknown table")
         if self.layout is not None:
             validate_layout_references(self.layout, self.zones, self.tables)
+            self.layout = mirror_missing_floor_properties(self.layout, self.zones)
+            # Complete solve inputs cannot carry contradictory tags in the
+            # canonical floor and its portable geometry mirror. A standalone
+            # geometry import may still intentionally replace a zone's tags.
+            validate_floor_drawing_metadata(self.layout, self.zones)
         return self
 
 
@@ -444,6 +512,13 @@ class TableUsage(Model):
     capacity: int
     occupied: int
     empty_seats: int
+    # Canonical table tags copied as output metadata, no score or seat count.
+    properties: list[str] = Field(default_factory=list)
+
+    @field_validator("properties")
+    @classmethod
+    def valid_properties(cls, values: list[str]) -> list[str]:
+        return _clean_properties(values)
 
 
 class PriorityMark(Model):
@@ -492,6 +567,8 @@ class Plan(Model):
     tables: list[TableUsage] = Field(default_factory=list)
     # Floor labels are display metadata. References remain stable zone IDs.
     zone_names: dict[str, str] = Field(default_factory=dict)
+    # Canonical floor tag metadata independent of optional printed geometry.
+    zone_properties: dict[str, list[str]] = Field(default_factory=dict)
     score_breakdown: list[ScoreItem] = Field(default_factory=list)
     pattern_matches: list[PatternMatch] = Field(default_factory=list)
     compromises: list[Compromise] = Field(default_factory=list)
@@ -499,6 +576,11 @@ class Plan(Model):
     solve_seconds: float = 0
     message: str = ""
     layout: VenueLayout | None = None
+
+    @field_validator("zone_properties")
+    @classmethod
+    def valid_zone_properties(cls, values: dict[str, list[str]]) -> dict[str, list[str]]:
+        return {zone_id: _clean_properties(tags, "Floor") for zone_id, tags in values.items()}
 
     @model_validator(mode="after")
     def valid_lifecycle(self) -> "Plan":

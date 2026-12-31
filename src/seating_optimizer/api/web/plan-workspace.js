@@ -3,6 +3,7 @@ import { appendRoomMarkers } from "./room-outline.js";
 import { assignmentMatchesSelection, selectedPlanAssignments, togglePlanSelection,
   partyTotals, portionLabel } from "./plan-selection.js";
 import { displayRuleName, describeRuleEffect } from "./v2-rules.js";
+import { renderScoreBadge, renderScoreLegend, scoreScale, planScoreScale, styleRuleRow } from "./rule-visuals.js";
 
 function el(tag, css = "", text) {
   const node = document.createElement(tag);
@@ -55,6 +56,25 @@ export function floorDisplayName(plan, id, zones = []) {
   return (typeof name === "string" && name.trim()) ||
     zones.find(zone => zone.id === id)?.name?.trim() || id || "Unspecified floor";
 }
+function venueTags(values) {
+  // Display the solved snapshot only. Do not infer metadata from a venue
+  // being edited after this result or from the guests' private attributes.
+  return Array.isArray(values) ? values.filter(value => typeof value === "string" && value.trim()) : [];
+}
+function floorTags(plan, floor) {
+  return Object.hasOwn(plan?.zone_properties || {}, floor) ? venueTags(plan.zone_properties[floor]) : [];
+}
+function venueTagLabel(kind, values) {
+  const tags = venueTags(values);
+  return tags.length ? kind + " attributes: " + tags.join(", ") : "";
+}
+function appendVenueMetadata(parent, plan, table) {
+  if (!table) return;
+  for (const label of [venueTagLabel("Floor", floorTags(plan, table.zone_id)),
+    venueTagLabel("Table", table.properties)]) {
+    if (label) parent.append(el("p", "muted venue-attributes", label));
+  }
+}
 function memberNames(assignment, partyMembers) {
   const names = partyMembers(assignment);
   return names.length === (assignment.guest_ids || []).length ? names : [];
@@ -68,6 +88,28 @@ export function renderPlanWorkspace(state, {
   const area = el("div", "plan-workspace");
   const totals = partyTotals(plan);
   const assignments = plan.assignments || [];
+  const rulesById = new Map((state.rules || []).map(rule=>[rule.id,rule]));
+  const breakdownScale = planScoreScale(plan.score_breakdown);
+  const assignmentReasonScale = scoreScale(assignments.flatMap(a=>(a.reasons || []).map(r=>r.points)));
+  const tablePatternScale = scoreScale((plan.pattern_matches || []).map(match=>match.points));
+  const patternsAt = new Map();
+  for (const match of plan.pattern_matches || []) {
+    if (!patternsAt.has(match.table_id)) patternsAt.set(match.table_id,[]);
+    patternsAt.get(match.table_id).push(match);
+  }
+  function conditionRow(ruleId, tag="li", css="") {
+    return styleRuleRow(el(tag,css),rulesById.get(ruleId));
+  }
+  function reasonRow(reason) {
+    const rule = rulesById.get(reason.rule_id);
+    const item = conditionRow(reason.rule_id);
+    item.append(el("span", "rule-visual-label", reason.description));
+    if (Number.isFinite(reason.points) && reason.points !== 0)
+      item.append(renderScoreBadge(reason.points,{maxMagnitude:assignmentReasonScale}));
+    else if (rule?.mode === "hard") item.append(el("span","rule-requirement","Required"));
+    return item;
+  }
+
   const floorName = id => floorDisplayName(plan, id, state.zones || []);
   const floors = [...new Set([...(plan.layout?.floors || []), ...(plan.tables || [])]
     .map(item => item.zone_id || ""))];
@@ -240,11 +282,14 @@ export function renderPlanWorkspace(state, {
         el("li", "", explainRuleRefs(blocker)));
       panel.append(details);
     }
+    const deltaScale=scoreScale((response.options || []).map(option=>option.score_delta));
+    if (response.options?.length) panel.append(renderScoreLegend());
     for (const option of response.options || []) {
       const optionCard = el("article", "reassign-option");
       optionCard.append(el("h4", "", option.title + " · " + option.kind));
-      optionCard.append(el("p", "muted", "Score change: " +
-        (option.score_delta > 0 ? "+" : "") + option.score_delta + " points"));
+      const change=el("p", "muted rule-visual-row", "Score change: ");
+      change.append(renderScoreBadge(option.score_delta,{maxMagnitude:deltaScale}));
+      optionCard.append(change);
       const affected = el("ul");
       for (const move of option.movements || []) {
         const portions = (option.plan.assignments || []).filter(a => a.group_id === move.group_id)
@@ -317,6 +362,7 @@ export function renderPlanWorkspace(state, {
     const details = el("div", "plan-details");
     const people = memberNames(a, partyMembers);
     details.append(el("h4", "", nameFor(a) + " · " + tableLabel(plan, a.table_id)));
+    appendVenueMetadata(details, plan, tableOf(plan, a.table_id));
     details.append(el("p", "muted", "Members: " +
       (people.length ? people.join(", ") : (a.guest_ids || []).length + " registered " +
       ((a.guest_ids || []).length === 1 ? "person" : "people"))));
@@ -337,9 +383,10 @@ export function renderPlanWorkspace(state, {
     if (related.length) {
       const rules = el("ul");
       for (const rule of related) {
-        const item = el("li", "related-rule");
-        item.append(el("strong", "", displayRuleName(rule)),
+        const item = conditionRow(rule.id,"li","related-rule");
+        item.append(el("strong", "rule-visual-label", displayRuleName(rule)),
           el("span", "muted", " — " + describeRuleEffect(rule)));
+        if (rule.mode === "hard") item.append(el("span","rule-requirement","Required"));
         const technical = el("details", "rule-diagnostics");
         technical.append(el("summary", "", "Technical details"));
         technical.append(el("code", "", "ID: " + rule.id +
@@ -356,19 +403,21 @@ export function renderPlanWorkspace(state, {
       details.append(el("h4", "", "Plan-wide scoring (not attributed to this family)"));
       const scored = el("ul");
       for (const entry of plan.score_breakdown) {
-        const rule = (state.rules || []).find(item => item.id === entry.rule_id);
-        const points = Number(entry.points || 0);
-        scored.append(el("li", "", displayRuleName(rule) + ": " +
-          (points > 0 ? "+" : "") + points + " points"));
+        const rule = rulesById.get(entry.rule_id);
+        const item=conditionRow(entry.rule_id);
+        item.append(el("span","rule-visual-label",displayRuleName(rule)+": "),
+          renderScoreBadge(entry.points,{maxMagnitude:breakdownScale}));
+        scored.append(item);
       }
-      details.append(scored);
+      details.append(renderScoreLegend(),scored);
     }
     details.append(el("h4", "", "Solver explanation"));
     if (!(a.reasons || []).length) details.append(el("p", "muted", "No individual explanation recorded."));
     else {
       const reasons = el("ul");
-      for (const reason of a.reasons) reasons.append(el("li", "",
-        reason.description + (Number(reason.points) ? " (" + Number(reason.points).toFixed(2) + " points)" : "")));
+      for (const reason of a.reasons) reasons.append(reasonRow(reason));
+      if (a.reasons.some(reason=>Number.isFinite(reason.points) && reason.points!==0))
+        details.append(renderScoreLegend());
       details.append(reasons);
     }
     return details;
@@ -453,7 +502,38 @@ export function renderPlanWorkspace(state, {
     holder.append(el("h3", "", tableLabel(plan, t.table_id)),
       el("p", "muted", floorName(t.zone_id) + " · " +
         t.occupied + "/" + t.capacity + " chairs · " + t.empty_seats + " empty"));
+    appendVenueMetadata(holder, plan, t);
+    // Per-table matches are recorded by the solver, unlike a general rule's
+    // plan-wide contribution. Never spread a plan-wide score among tables.
+    const patterns=patternsAt.get(t.table_id) || [];
+    if (patterns.length) {
+      const effects=el("section","table-rule-effects");
+      effects.append(el("h4","","Recorded table patterns"),el("p","muted","Scale compares the recorded patterns across all tables."),renderScoreLegend());
+      const entries=el("ul");
+      for(const match of patterns) {
+        const item=conditionRow(match.rule_id);
+        item.append(el("span","rule-visual-label",displayRuleName(rulesById.get(match.rule_id))+": "+match.description+" "),
+          renderScoreBadge(match.points,{maxMagnitude:tablePatternScale}));
+        entries.append(item);
+      }
+      effects.append(entries);holder.append(effects);
+    }
     const items = sorted(assignments.filter(a => a.table_id === t.table_id && matches(a)));
+    // An overview of real referenced conditions at this table, without
+    // asserting that the assignment explanations are a per-table score.
+    const referenced=new Set(items.flatMap(a=>(a.reasons || []).map(r=>r.rule_id)).filter(id=>rulesById.has(id)));
+    if (referenced.size) {
+      const section=el("section","table-rule-references");
+      section.append(el("h4","","Assignment condition references (not a table score)"));
+      const entries=el("ul");
+      for(const ruleId of referenced) {
+        const rule=rulesById.get(ruleId), item=conditionRow(ruleId);
+        item.append(el("span","rule-visual-label",displayRuleName(rule)));
+        if (rule.mode==="hard") item.append(el("span","rule-requirement","Required"));
+        entries.append(item);
+      }
+      section.append(entries);holder.append(section);
+    }
     if (!items.length) holder.append(el("p", "muted", "No matching parties at this table."));
     else for (const a of items) holder.append(assignmentRow(a, true));
     return holder;
@@ -464,6 +544,8 @@ export function renderPlanWorkspace(state, {
     const switcher = choice("Floor", floors.map(f => [f, floorName(f)]),
       active, value => { state.focusedFloor = value; state.focusedTableId = ""; refresh(); }, "plan-floor-select");
     area.append(switcher);
+    const activeTags = venueTagLabel("Floor", floorTags(plan, active));
+    if (activeTags) area.append(el("p", "muted venue-attributes", activeTags));
     const layout = (plan.layout?.floors || []).find(f => f.zone_id === active);
     if (layout) {
       const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -478,7 +560,16 @@ export function renderPlanWorkspace(state, {
         group.setAttribute("data-table-id", drawing.table_id);
         group.setAttribute("role", "button");
         group.setAttribute("tabindex", "0");
-        group.setAttribute("aria-label", "Focus " + tableLabel(plan, drawing.table_id));
+        const tableTags = venueTagLabel("Table", table?.properties);
+        const patternCount=(patternsAt.get(drawing.table_id)||[]).length;
+        const tableInfo=[tableTags,patternCount?patternCount+" recorded table pattern"+(patternCount===1?"":"s"):""].filter(Boolean).join(" · ");
+        group.setAttribute("aria-label", "Focus " + tableLabel(plan, drawing.table_id) +
+          (tableInfo ? " · " + tableInfo : ""));
+        if (tableInfo) {
+          const metadata = document.createElementNS(svg.namespaceURI, "title");
+          metadata.textContent = tableInfo;
+          group.append(metadata);
+        }
         group.setAttribute("class", state.focusedTableId === drawing.table_id ? "focused" : "");
         const shape = document.createElementNS(svg.namespaceURI,
           drawing.shape === "circle" ? "circle" : drawing.shape === "ellipse" ? "ellipse" : "rect");
@@ -540,6 +631,8 @@ export function renderPlanWorkspace(state, {
       for (const floor of floors) {
         const section = el("section", "working-table-section");
         section.append(el("h3", "", floorName(floor)));
+        const label = venueTagLabel("Floor", floorTags(plan, floor));
+        if (label) section.append(el("p", "muted venue-attributes", label));
         const matching = items.filter(a => floorOf(plan, a) === floor);
         for (const a of matching) section.append(assignmentRow(a, true));
         if (!matching.length) section.append(el("p", "muted", "No matching people."));

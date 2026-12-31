@@ -15,12 +15,12 @@ from .generic_solver import (
     GenericProblem, GenericPlan, GenericVenueConfiguration, UnseatedReason,
     solve_generic as _solve_generic,
 )
-from .plan_presentation import add_floor_names, add_hard_rule_reasons
+from .plan_presentation import add_venue_metadata, add_hard_rule_reasons, add_table_pattern_matches
 
 
 def solve_legacy(problem: Problem) -> Plan:
     plan = _solve_legacy(problem)
-    add_floor_names(plan, problem.zones)
+    add_venue_metadata(plan, problem)
     return plan
 
 
@@ -28,8 +28,9 @@ def solve_generic(problem: GenericProblem | Problem) -> GenericPlan:
     # Normalize through the same existing v1 migration before solving.
     normalized = problem if isinstance(problem, GenericProblem) else GenericProblem.from_v1(problem)
     plan = _solve_generic(normalized)
-    add_floor_names(plan, normalized.zones)
+    add_venue_metadata(plan, normalized)
     add_hard_rule_reasons(plan, normalized, normalized.rules)
+    plan.validation_warnings.extend(add_table_pattern_matches(plan, normalized, normalized.rules))
     return plan
 
 

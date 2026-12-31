@@ -18,7 +18,7 @@ Keep an original copy of the registration CSV/XLSX outside the browser. Each row
 1. Open **Venue map**; create named floors with canvas dimensions, or import a saved JSON/SVG geometry.
 2. Add numbered tables to each floor. Give each its own capacity; the capacity is the maximum chairs, not an average size.
 3. Drag tables directly; use the corner handle to resize, or the exact X/Y/width/height fields. Double-click (double-tap on touch) a table name or ID to rename its visible label on the map. Add dashed line markings for room features. See the [venue editor guide](venue-editor.md) for all controls and limitations.
-4. Add table properties only when relevant to a rule. A table property or small-group priority marker does not itself grant a score unless the corresponding consideration is active.
+4. Add optional floor and table attributes, such as a step-free floor, an accessible table or a quiet corner. These are passive tags. Use the existing attribute suggestions or enter your own; floor tags and table tags are different facts. A tag or small-group priority marker does not itself grant a score unless the corresponding consideration is active. The canonical venue and its layout carry the same tag data.
 5. Validate the complete layout. If geometry fails, repair the referenced table; do not proceed on an invalid map.
 6. Export a standalone layout/configuration JSON as a reusable backup rather than relying only on local browser storage.
 
@@ -32,7 +32,16 @@ the software does not invent preferences for you.
    For a table occupancy pattern, choose **Table composition**. New rules
    are inactive drafts. Choose the field, family, table, floor or property
    when a rule calls for it; the planner does not choose for you.
-2. Expand the rule to edit its name, scope, condition, targets and effect.
+   Placement attributes can target a floor or a table and require or avoid
+   a chosen property. Use a typed guest or family criterion, including
+   numeric family age/size conditions and custom text-tag conditions.
+   Comma-separated text guest attributes keep multiple known values in the
+   same field. Suggested condition presets are inactive drafts, not automatic
+   seating decisions.
+2. Expand the rule to edit its name, optional description, scope, condition, targets and effect.
+   Optional background color and icon are presentation only. Choose automatic
+   appearance (derived from the rule scope/type) or a named palette/icon option.
+   Appearance does not affect a rule's mode, weight, eligibility or score.
    A new criterion starts at **Any known value**, not the first imported value.
    Choose an imported or custom value to narrow it. Some comparisons require
    a value before you can enable the rule. For table patterns,
@@ -75,7 +84,7 @@ for all scores.
 1. Open **Seating plan** and run the solve. Submit guests, venue, current rule instances and the configured time limit.
 2. Read the status carefully: **OPTIMAL** proves the best result for the modeled objective; **FEASIBLE** satisfies hard rules but may improve with longer search; **INFEASIBLE** means no solution under the present hard constraints; **UNKNOWN** did not confirm a solution within the limit; **needs_review** requires an operator decision about pending families.
 3. Inspect the table view and floor view; use search, floor filters and selection checkboxes. Selecting a person is different from selecting their whole party.
-4. Review the reasons and compromise information before printing. A rule can change the assignment and the resulting score.
+4. Review the reasons and compromise information before printing. Condition icons and background colors distinguish the configured conditions. Score rows show the exact signed points: losses extend left and gains right on a compressed magnitude scale, so small nonzero values are still visible next to large scores. The bar length is not a linear point ratio; compare the exact amounts printed alongside the bars. Zero has no filled bar. Hard requirements are not weighted and have no invented score. Only actual per-table pattern results and recorded assignment reasons are displayed as such; general rule scores belong to the full plan, not to an arbitrary table or person. A rule can change the assignment and the resulting score.
 5. For a blocked placement, examine capacity and rule constraints rather than trying to force invalid output.
 
 ## 5. Reassign, pending guests and overflow
@@ -90,6 +99,7 @@ for all scores.
 
 - Print the per-table cards, people lists, grouped lists, not-seated list and floor-map PDF/SVG as appropriate. The plan contains **table assignments**, not numbered chairs within a table.
 - Use JSON export for machine-readable results and full configuration JSON for reusable venue/rule setup.
+- Solved outputs retain floor names and the canonical venue attributes. Table/floor metadata is shown separately from guest details; complete venue tags remain in the JSON and HTML exports. To include guest attributes such as language in printed lists, explicitly select those fields in print settings; private/custom guest fields are not printed by default.
 - The current browser stores a local session in `localStorage` and may restore it after reload. The API stores no server-side account history. On a shared browser, clear site data when appropriate and treat PDFs and source spreadsheets as sensitive event records.
 - Printed seating plans should be checked against registration totals, party identity, chair capacity, pending/unseated guests and last-minute changes.
 

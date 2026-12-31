@@ -9,8 +9,10 @@ from collections.abc import Sequence
 
 from defusedxml import ElementTree as SafeET
 
+from .attributes import split_attribute_values
 from .models import (
-    FloorLayout, Table, TableDrawing, VenueLayout, Zone, validate_layout_references,
+    FloorLayout, Table, TableDrawing, VenueLayout, Zone, mirror_missing_floor_properties,
+    validate_layout_references,
 )
 
 
@@ -35,8 +37,9 @@ def _svg_floor(content: bytes) -> FloorLayout:
 
     The root is <svg data-zone-id="ground" viewBox="0 0 600 400">.
     Each table is grouped as <g data-table-id="T1"><rect .../><text>T1</text></g>
-    (ellipse and circle supported as well). Transforms are rejected rather
-    than giving incorrectly placed tables.
+    (ellipse and circle supported as well). Optional data-properties on the
+    svg root or a numbered group supplies comma-delimited passive tags.
+    Transforms are rejected rather than giving incorrectly placed tables.
     """
     if len(content) > 2_000_000:
         raise ValueError("SVG draft exceeds the 2 MB import limit")
@@ -84,12 +87,37 @@ def _svg_floor(content: bytes) -> FloorLayout:
         priority = element.get("data-small-group-priority", "false").lower()
         if priority not in ("true", "false", "1", "0"):
             raise ValueError(f"Table {table_id} has invalid small-group priority flag")
+        attributes = element.get("data-properties")
+        table_metadata = ({"properties": list(split_attribute_values(attributes))}
+                          if attributes is not None else {})
         drawings.append(TableDrawing(table_id=table_id, x=x, y=y,
                                      width=w, height=h, shape=shape,
-                                     small_group_priority=priority in ("true", "1")))
+                                     small_group_priority=priority in ("true", "1"),
+                                     **table_metadata))
     if not drawings:
         raise ValueError("SVG draft must contain at least one numbered table group")
-    return FloorLayout(zone_id=zone_id, width=width, height=height, tables=drawings)
+    attributes = root.get("data-properties")
+    floor_metadata = ({"properties": list(split_attribute_values(attributes))}
+                      if attributes is not None else {})
+    return FloorLayout(zone_id=zone_id, width=width, height=height,
+                       tables=drawings, **floor_metadata)
+
+
+def _complete_import(
+    layout: VenueLayout, zones: list[Zone] | None, tables: list[Table] | None,
+) -> VenueLayout:
+    # Both lists still mean full reference validation. Geometry-only import
+    # can add new floors/tables and therefore supplies just the existing
+    # canonical zones as passive fallback for omitted floor metadata.
+    if tables is not None:
+        if zones is None:
+            raise ValueError("Provide both zones and tables to validate layout references")
+        validate_layout_references(layout, zones, tables)
+    if zones is not None:
+        if len({zone.id for zone in zones}) != len(zones):
+            raise ValueError("Duplicate floor in layout import fallback zones")
+        layout = mirror_missing_floor_properties(layout, zones)
+    return layout
 
 
 def import_layout(
@@ -98,7 +126,12 @@ def import_layout(
     zones: list[Zone] | None = None,
     tables: list[Table] | None = None,
 ) -> VenueLayout:
-    """Import a complete JSON venue layout or one annotated SVG floor draft."""
+    """Import JSON layout or annotated SVG.
+
+    Zones alone preserve existing tags on a matching floor when source
+    geometry omits its properties. Explicit imported tags, including [], win.
+    Zones plus tables additionally validate all drawing references.
+    """
     if filename.casefold().endswith(".json"):
         if len(content) > 2_000_000:
             raise ValueError("JSON layout exceeds the 2 MB import limit")
@@ -107,11 +140,7 @@ def import_layout(
         layout = VenueLayout(floors=[_svg_floor(content)])
     else:
         raise ValueError("Supported venue layout files are JSON and annotated SVG")
-    if (zones is None) != (tables is None):
-        raise ValueError("Provide both zones and tables to validate layout references")
-    if zones is not None and tables is not None:
-        validate_layout_references(layout, zones, tables)
-    return layout
+    return _complete_import(layout, zones, tables)
 
 
 def import_layout_files(
@@ -127,8 +156,4 @@ def import_layout_files(
     for filename, content in sources:
         floors.extend(import_layout(content, filename).floors)
     layout = VenueLayout(floors=floors)
-    if (zones is None) != (tables is None):
-        raise ValueError("Provide both zones and tables to validate layout references")
-    if zones is not None and tables is not None:
-        validate_layout_references(layout, zones, tables)
-    return layout
+    return _complete_import(layout, zones, tables)

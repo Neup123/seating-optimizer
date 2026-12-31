@@ -16,6 +16,10 @@ from .models import (Assignment, Compromise, NotSeatedGroup, PatternMatch, Plan,
                      PriorityMark, Problem, Reason, ScoreItem, TableUsage,
                      validate_plan_lifecycle, transition_plan_status, chairs_needed)
 from .pattern_rules import add_pattern_match, pattern_matches, pattern_description, validate_pattern
+from .attributes import attribute_values
+from .generic_rules import (PROPERTY_SCOPES, PROPERTY_MATCHES, Criterion,
+                            placement_property_matches, criterion_pairs_for_rule,
+                            same_criterion_pair_count, guest_tokens, match_guest)
 
 
 def _group_id(guest):
@@ -23,16 +27,39 @@ def _group_id(guest):
 
 
 def _matched(guest, rule):
-    key = rule.parameters["attribute"]
-    return key in guest.attributes and (
-        "value" not in rule.parameters or str(guest.attributes[key]) == str(rule.parameters["value"])
-    )
+    p = rule.parameters
+    values = attribute_values(guest.attributes.get(p["attribute"]))
+    # Retain v1 scalar text coercion while supporting exact comma tokens.
+    return bool(values) and ("value" not in p or any(
+        str(value).casefold() == str(p["value"]).strip().casefold() for value in values
+    ))
 
 
 def _has_table_property(table, name: str) -> bool:
-    """Tags are passive; only guest-need rules may query them."""
-    expected = name.strip().casefold()
-    return any(tag.casefold() == expected for tag in table.properties)
+    """Historical tag-only table predicate."""
+    return placement_property_matches(table, {}, name, priority_marker=False)
+
+
+def _legacy_property_matches(table, zones, rule) -> bool:
+    p = rule.parameters
+    return placement_property_matches(
+        table, zones, p["property"], scope=p.get("property_scope", "table"),
+        match=p.get("property_match", "present"), priority_marker=False,
+    )
+
+
+def _legacy_place_label(table, zones, rule):
+    if rule.parameters.get("property_scope", "table") == "floor":
+        return "floor " + (zones[table.zone_id].name or table.zone_id)
+    return "table " + table.id
+
+
+def _legacy_property_phrase(rule):
+    p = rule.parameters
+    # Retain historical table-present wording by default.
+    if p.get("property_match", "present") == "present":
+        return "has property " + p["property"]
+    return "does not have property " + p["property"]
 
 
 def _values(guest, rule):
@@ -41,6 +68,109 @@ def _values(guest, rule):
         return []
     val = str(guest.attributes[key])
     return [val] if "value" not in rule.parameters or str(rule.parameters["value"]) == val else []
+
+
+def _multitag_pair_rule(guests, rule):
+    """Reuse the v2 token-pair meaning on newly multivalued legacy attributes.
+
+    Historical consistently-spelled scalar-only v1 configurations keep
+    their original optimized path. Case-variant tags follow the same newly
+    explicit normalized token identity; one pair never scores twice.
+    """
+    field = rule.parameters["attribute"]
+    all_values = [attribute_values(guest.attributes.get(field)) for guest in guests]
+    text_values = {part for values in all_values for part in values if isinstance(part, str)}
+    expected = rule.parameters.get("value")
+    case_variants = len({part.casefold() for part in text_values}) != len(text_values)
+    filter_variant = isinstance(expected, str) and any(
+        part != expected and part.casefold() == expected.strip().casefold() for part in text_values
+    )
+    if not (any(len(values) > 1 for values in all_values) or case_variants or filter_variant):
+        return None
+    from .rule_migration import migrate_instance
+    return migrate_instance(rule)
+
+
+def _add_multitag_pair_terms(model, rule, guests, guest_at, table_count, terms, guard):
+    criterion = Criterion.model_validate(rule.criterion)
+    known = [g for g in guests if guest_tokens(g, criterion.field)]
+    if rule.mode == "hard":
+        for first, second in criterion_pairs_for_rule(known, rule, within=False):
+            for j in range(table_count):
+                if rule.polarity == "reward":
+                    model.Add(guest_at[first.id, j] == guest_at[second.id, j]).OnlyEnforceIf(guard())
+                else:
+                    model.Add(guest_at[first.id, j] + guest_at[second.id, j] <= 1).OnlyEnforceIf(guard())
+        return
+    selected = [g for g in known if match_guest(g, criterion)]
+    selected_ids = {g.id for g in selected}
+    others = [g for g in known if g.id not in selected_ids]
+    for j in range(table_count):
+        cache = {}
+        def pair_count(members):
+            key = tuple(sorted(g.id for g in members))
+            if len(key) < 2:
+                return 0
+            if key not in cache:
+                limit = len(key)
+                count = model.NewIntVar(0, limit, f"tagcount:{rule.id}:{j}:{len(cache)}")
+                model.Add(count == sum(guest_at[g, j] for g in key))
+                points = model.NewIntVar(0, limit * (limit - 1) // 2, f"tagpairs:{rule.id}:{j}:{len(cache)}")
+                model.AddElement(count, [i * (i - 1) // 2 for i in range(limit + 1)], points)
+                cache[key] = points
+            return cache[key]
+        def same(members):
+            return same_criterion_pair_count(members, criterion, pair_count)
+        if rule.polarity == "reward":
+            terms.append(rule.weight * same(selected))
+        else:
+            terms.append(-rule.weight * (pair_count(known) - same(known) -
+                                         pair_count(others) + same(others)))
+
+
+def _report_multitag_pairs(rule, guests, guest_placed, tables, reasons, table_reasons,
+                           split_groups, compromises):
+    sign = 1 if rule.polarity == "reward" else -1
+    relevant = list(criterion_pairs_for_rule(guests, rule, within=False))
+    colocated = [(first, second) for first, second in relevant
+                 if guest_placed[first.id] == guest_placed[second.id]]
+    if rule.mode == "hard":
+        # Relevant hard pairs were actually satisfied by solver constraints.
+        for first, second in relevant:
+            for guest in (first, second):
+                gid, j = _group_id(guest), guest_placed[guest.id]
+                holder = table_reasons[gid, j] if gid in split_groups else reasons[gid]
+                if all(reason.rule_id != rule.id for reason in holder):
+                    holder.append(Reason(rule_id=rule.id,
+                                         description="Matched required attribute pairing.", points=0))
+        return 0
+
+    by_party = defaultdict(float)
+    by_table = defaultdict(int)
+    for first, second in colocated:
+        j = guest_placed[first.id]
+        by_table[j] += 1
+        for guest in (first, second):
+            gid = _group_id(guest)
+            by_party[gid, j if gid in split_groups else None] += sign * rule.weight / 2
+    for (gid, j), share in by_party.items():
+        holder = table_reasons[gid, j] if j is not None else reasons[gid]
+        holder.append(Reason(
+            rule_id=rule.id,
+            description="Shared or conflicting relevant attribute tokens, counted once per guest pair.",
+            points=share,
+        ))
+    score = sign * rule.weight * len(colocated)
+    if rule.polarity == "penalty":
+        for j, count in by_table.items():
+            compromises.append(Compromise(rule_id=rule.id,
+                description=f"{count} conflicting attribute pair(s) at table {tables[j].id}.",
+                lost_points=rule.weight * count))
+    elif len(relevant) > len(colocated):
+        compromises.append(Compromise(rule_id=rule.id,
+            description="Matching attribute pairs are split across tables.",
+            lost_points=rule.weight * (len(relevant) - len(colocated))))
+    return score
 
 
 def _allowed_zones(rule):
@@ -127,7 +257,10 @@ def _prepare(problem):
                     raise ValueError("unknown zone")
             if rule.shape == "table_property_need":
                 if not isinstance(p["property"], str) or not p["property"].strip():
-                    raise ValueError("nonempty table property required")
+                    raise ValueError("nonempty table or floor property required")
+                if (p.get("property_scope", "table") not in PROPERTY_SCOPES or
+                        p.get("property_match", "present") not in PROPERTY_MATCHES):
+                    raise ValueError("Unknown placement property scope or match")
             if rule.shape == "pair":
                 if p["left"] not in lookup or p["right"] not in lookup:
                     raise ValueError("unknown guest/group target")
@@ -354,6 +487,7 @@ def _solve_core(problem: Problem) -> Plan:
         return party_name_for(gid, group_names[gid], [guest.name for guest in members])
 
     tables = problem.tables
+    zones_by_id = {zone.id: zone for zone in problem.zones}
     # Linked clusters retain their original venue-wide atomic fallback threshold.
     maximum_table = max(table.capacity for table in tables)
     # Eligibility is relative to each party's HARD-ADMISSIBLE tables, not
@@ -380,7 +514,7 @@ def _solve_core(problem: Problem) -> Plan:
                 blockers.append(rule.id)
             elif rule.shape == "table_property_need" and any(_matched(guest, rule) for guest in members):
                 admissible &= {j for j, table in enumerate(tables)
-                               if _has_table_property(table, p["property"])}
+                               if _legacy_property_matches(table, zones_by_id, rule)}
                 blockers.append(rule.id)
             elif rule.shape == "pin" and lookup[p["target"]] == gid:
                 admissible &= {j for j, table in enumerate(tables) if table.id == p["table"]}
@@ -630,7 +764,7 @@ def _solve_core(problem: Problem) -> Plan:
                 if not count:
                     continue
                 for j, table in enumerate(tables):
-                    if _has_table_property(table, p["property"]):
+                    if _legacy_property_matches(table, zones_by_id, rule):
                         if rule.mode == "soft":
                             if gid in split_groups:
                                 terms.extend(rule.weight * guest_at[guest.id, j]
@@ -685,6 +819,11 @@ def _solve_core(problem: Problem) -> Plan:
                 model.Add(loc[a] != loc[b]).OnlyEnforceIf(same.Not())
                 terms.append(rule.weight * (same if together else (1 - same)))
         elif rule.shape == "attribute_grouping":
+            multi = _multitag_pair_rule(problem.guests, rule)
+            if multi is not None:
+                _add_multitag_pair_terms(model, multi, problem.guests, guest_at, n, terms,
+                                          lambda: hard(f"rule:{rule.id}"))
+                continue
             effect = p.get("effect", "reward")
             by_value = defaultdict(list)
             for guest in problem.guests:
@@ -1028,76 +1167,81 @@ def _solve_core(problem: Problem) -> Plan:
                         rule_id=rule.id, description=description,
                         points=-penalty / len(group_tables[gid])))
         elif rule.shape == "attribute_grouping":
-            if p.get("effect", "reward") == "penalty":
-                # Report the same cross-value pairs counted by the objective.
-                for j, table in enumerate(tables):
-                    counts = defaultdict(int)
-                    by_group = defaultdict(lambda: defaultdict(int))
+            multi = _multitag_pair_rule(problem.guests, rule)
+            if multi is not None:
+                points = _report_multitag_pairs(multi, problem.guests, guest_placed, tables,
+                                                reasons, table_reasons, split_groups, compromises)
+            else:
+                if p.get("effect", "reward") == "penalty":
+                    # Report the same cross-value pairs counted by the objective.
+                    for j, table in enumerate(tables):
+                        counts = defaultdict(int)
+                        by_group = defaultdict(lambda: defaultdict(int))
+                        for gid, members in groups.items():
+                            for guest in members:
+                                if guest_placed[guest.id] != j or p["attribute"] not in guest.attributes:
+                                    continue
+                                value = str(guest.attributes[p["attribute"]])
+                                category = value if "value" not in p else (
+                                    "selected" if value == str(p["value"]) else "other")
+                                counts[category] += 1
+                                by_group[gid][category] += 1
+                        total = sum(counts.values())
+                        cross_pairs = (total * (total - 1) -
+                                       sum(q * (q - 1) for q in counts.values())) // 2
+                        if rule.mode != "soft" or cross_pairs == 0:
+                            continue
+                        lost = rule.weight * cross_pairs
+                        points -= lost
+                        message = (f"{cross_pairs} cross-{p['attribute']} pair(s) at "
+                                   f"table {table.id}; negative criterion penalty {lost}.")
+                        compromises.append(Compromise(
+                            rule_id=rule.id, description=message, lost_points=lost))
+                        for gid, categories in by_group.items():
+                            # Each cross pair has two members; charge half to each.
+                            share = -rule.weight * sum(
+                                q * (total - counts[value])
+                                for value, q in categories.items()) / 2
+                            reason = Reason(rule_id=rule.id, description=message, points=share)
+                            if gid in split_groups:
+                                table_reasons[gid, j].append(reason)
+                            else:
+                                reasons[gid].append(reason)
+                else:
+                    value_counts = defaultdict(lambda: defaultdict(int))
+                    group_counts = defaultdict(lambda: defaultdict(int))
                     for gid, members in groups.items():
                         for guest in members:
-                            if guest_placed[guest.id] != j or p["attribute"] not in guest.attributes:
-                                continue
-                            value = str(guest.attributes[p["attribute"]])
-                            category = value if "value" not in p else (
-                                "selected" if value == str(p["value"]) else "other")
-                            counts[category] += 1
-                            by_group[gid][category] += 1
-                    total = sum(counts.values())
-                    cross_pairs = (total * (total - 1) -
-                                   sum(q * (q - 1) for q in counts.values())) // 2
-                    if rule.mode != "soft" or cross_pairs == 0:
-                        continue
-                    lost = rule.weight * cross_pairs
-                    points -= lost
-                    message = (f"{cross_pairs} cross-{p['attribute']} pair(s) at "
-                               f"table {table.id}; negative criterion penalty {lost}.")
-                    compromises.append(Compromise(
-                        rule_id=rule.id, description=message, lost_points=lost))
-                    for gid, categories in by_group.items():
-                        # Each cross pair has two members; charge half to each.
-                        share = -rule.weight * sum(
-                            q * (total - counts[value])
-                            for value, q in categories.items()) / 2
-                        reason = Reason(rule_id=rule.id, description=message, points=share)
-                        if gid in split_groups:
-                            table_reasons[gid, j].append(reason)
-                        else:
-                            reasons[gid].append(reason)
-            else:
-                value_counts = defaultdict(lambda: defaultdict(int))
-                group_counts = defaultdict(lambda: defaultdict(int))
-                for gid, members in groups.items():
-                    for guest in members:
-                        for value in _values(guest, rule):
-                            j = guest_placed[guest.id]
-                            value_counts[value][j] += 1
-                            group_counts[gid][value, j] += 1
-                for gid, vals in group_counts.items():
-                    contributed = 0.0
-                    for (val, j), k in vals.items():
-                        q = value_counts[val][j]
-                        if rule.mode == "soft":
-                            contributed += rule.weight * (k * (k - 1) / 2 + k * (q - k) / 2)
-                    if vals:
-                        reasons[gid].append(Reason(rule_id=rule.id,
-                             description=f"Shares {p['attribute']} with guests at assigned tables.",
-                             points=contributed))
-                if rule.mode == "soft":
-                    points = int(sum(rule.weight * sum(q * (q - 1) // 2 for q in per_table.values())
-                                     for per_table in value_counts.values()))
-                    all_values = {v: sum(per_table.values()) for v, per_table in value_counts.items()}
-                    potential = sum(rule.weight * q * (q - 1) // 2 for q in all_values.values())
-                    if potential > points:
-                        compromises.append(Compromise(rule_id=rule.id,
-                            description=(
-                                next((f"{p['attribute']}={val} is split across " +
-                                      ", ".join(tables[j].id for j, q in per_table.items() if q)
-                                      for val, per_table in value_counts.items()
-                                      if sum(q > 0 for q in per_table.values()) > 1),
-                                     "Matching attribute values are split across tables")
-                                + "; the separated guest pairs earn no grouping points."
-                            ),
-                            lost_points=potential - points))
+                            for value in _values(guest, rule):
+                                j = guest_placed[guest.id]
+                                value_counts[value][j] += 1
+                                group_counts[gid][value, j] += 1
+                    for gid, vals in group_counts.items():
+                        contributed = 0.0
+                        for (val, j), k in vals.items():
+                            q = value_counts[val][j]
+                            if rule.mode == "soft":
+                                contributed += rule.weight * (k * (k - 1) / 2 + k * (q - k) / 2)
+                        if vals:
+                            reasons[gid].append(Reason(rule_id=rule.id,
+                                 description=f"Shares {p['attribute']} with guests at assigned tables.",
+                                 points=contributed))
+                    if rule.mode == "soft":
+                        points = int(sum(rule.weight * sum(q * (q - 1) // 2 for q in per_table.values())
+                                         for per_table in value_counts.values()))
+                        all_values = {v: sum(per_table.values()) for v, per_table in value_counts.items()}
+                        potential = sum(rule.weight * q * (q - 1) // 2 for q in all_values.values())
+                        if potential > points:
+                            compromises.append(Compromise(rule_id=rule.id,
+                                description=(
+                                    next((f"{p['attribute']}={val} is split across " +
+                                          ", ".join(tables[j].id for j, q in per_table.items() if q)
+                                          for val, per_table in value_counts.items()
+                                          if sum(q > 0 for q in per_table.values()) > 1),
+                                         "Matching attribute values are split across tables")
+                                    + "; the separated guest pairs earn no grouping points."
+                                ),
+                                lost_points=potential - points))
         elif rule.shape == "zone_restriction":
             allowed = _allowed_zones(rule)
             total_matches = 0
@@ -1128,49 +1272,59 @@ def _solve_core(problem: Problem) -> Plan:
                     lost_points=total_matches * rule.weight - points))
         elif rule.shape == "table_property_need":
             need = p["attribute"] + (("=" + str(p["value"])) if "value" in p else " (any value)")
+            scope = p.get("property_scope", "table")
+            match = p.get("property_match", "present")
+            phrase = _legacy_property_phrase(rule)
+            place_word = "floor" if scope == "floor" else "table"
             for gid, members in groups.items():
                 count = sum(_matched(guest, rule) for guest in members)
                 if not count:
                     continue
                 if gid in split_groups:
                     matched = [guest for guest in members if _matched(guest, rule)]
-                    successful = [g for g in matched if _has_table_property(
-                        tables[guest_placed[g.id]], p["property"])]
+                    successful = [g for g in matched if _legacy_property_matches(
+                        tables[guest_placed[g.id]], zones_by_id, rule)]
                     earned = rule.weight * len(successful) if rule.mode == "soft" else 0
                     points += earned
+                    requirements = (f"{place_word}s with property {p['property']}" if match == "present"
+                                    else f"{place_word}s without property {p['property']}")
                     reasons[gid].append(Reason(
                         rule_id=rule.id,
                         description=(f"Guest need {need}: {len(successful)} of "
-                                     f"{counted(count, 'affected guest')} at tables with property {p['property']}."),
+                                     f"{counted(count, 'affected guest')} at {requirements}."),
                         points=earned))
                     if rule.mode == "soft" and len(successful) < count:
                         lost = rule.weight * (count - len(successful))
                         compromises.append(Compromise(
                             rule_id=rule.id,
-                            description=f"Group {group_name(gid)} has {counted(count - len(successful), 'guest')} without {p['property']}.",
+                            description=(f"Group {group_name(gid)} has "
+                                         f"{counted(count - len(successful), 'guest')} outside {requirements}."),
                             lost_points=lost))
                     continue
                 table = tables[placed[gid]]
-                has_tag = _has_table_property(table, p["property"])
-                earned = rule.weight * count if rule.mode == "soft" and has_tag else 0
+                allowed = _legacy_property_matches(table, zones_by_id, rule)
+                label = _legacy_place_label(table, zones_by_id, rule)
+                earned = rule.weight * count if rule.mode == "soft" and allowed else 0
                 points += earned
-                if has_tag:
+                if allowed:
                     reasons[gid].append(Reason(
                         rule_id=rule.id,
-                        description=(f"Guest need {need} met: table {table.id} has "
-                                     f"property {p['property']} ({counted(count, 'affected guest')})."),
+                        description=(f"Guest need {need} met: {label} {phrase} "
+                                     f"({counted(count, 'affected guest')})."),
                         points=earned))
                 elif rule.mode == "soft":
                     lost = rule.weight * count
+                    problem_phrase = ("missing property " + p["property"] if match == "present"
+                                      else "unwanted property " + p["property"] + " is present")
                     reasons[gid].append(Reason(
                         rule_id=rule.id,
-                        description=(f"Guest need {need} not met at table {table.id}: "
-                                     f"missing property {p['property']} ({lost} preference points unavailable)."),
+                        description=(f"Guest need {need} not met at {label}: "
+                                     f"{problem_phrase} ({lost} preference points unavailable)."),
                         points=0))
                     compromises.append(Compromise(
                         rule_id=rule.id,
-                        description=(f"Group {group_name(gid)} needs {need} at a table with property "
-                                     f"{p['property']}, but sits at {table.id}."),
+                        description=(f"Group {group_name(gid)} needs {need} where the {place_word} "
+                                     f"{phrase}, but sits at {label}."),
                         lost_points=lost))
         elif rule.shape == "pair":
             a, b = lookup[p["left"]], lookup[p["right"]]

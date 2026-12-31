@@ -18,7 +18,8 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 
 from .models import FloorLayout, Model, Plan, TableDrawing, VenueLayout
-from .display import floor_name, party_header, party_lines, party_totals
+from .display import (floor_attributes, floor_name, party_header, party_lines, party_totals,
+                      venue_attribute_label)
 
 
 class SvgFloorPage(Model):
@@ -78,15 +79,19 @@ def render_floor_svg(plan: Plan) -> SvgFloorBundle:
     layout, assignments = _placed(plan)
     totals = party_totals(plan)
     pages = []
+    table_by_id = {table.table_id: table for table in plan.tables}
     for floor in layout.floors:
+        floor_tags = venue_attribute_label("Floor", floor_attributes(plan, floor.zone_id))
         chunks = [
             f'<svg xmlns="http://www.w3.org/2000/svg" role="img" '
             f'width="{floor.width:g}" height="{floor.height:g}" '
             f'viewBox="0 0 {floor.width:g} {floor.height:g}" '
             f'data-zone-id="{escape(floor.zone_id, quote=True)}">',
             f'<title>Floor {escape(floor_name(plan, floor.zone_id))} — session {escape(plan.session_id)}</title>',
-            f'<rect width="{floor.width:g}" height="{floor.height:g}" fill="white"/>',
         ]
+        if floor_tags:
+            chunks.append(f'<desc>{escape(floor_tags)}</desc>')
+        chunks.append(f'<rect width="{floor.width:g}" height="{floor.height:g}" fill="white"/>')
         for (x1, y1), (x2, y2) in floor.room_markers:
             chunks.append(f'<line x1="{x1:g}" y1="{y1:g}" x2="{x2:g}" y2="{y2:g}" '
                           'stroke="#64748b" stroke-width="1.5" stroke-dasharray="7 5"/>')
@@ -95,6 +100,9 @@ def render_floor_svg(plan: Plan) -> SvgFloorBundle:
             x, y, width, height = drawing.x, drawing.y, drawing.width, drawing.height
             cx, cy = x + width / 2, y + height / 2
             chunks.append(f'<g data-table-id="{table_id}">')
+            table_tags = venue_attribute_label("Table", table_by_id[drawing.table_id].properties)
+            if table_tags:
+                chunks.append(f'<desc>{escape(table_tags)}</desc>')
             if drawing.shape == "rectangle":
                 chunks.append(f'<rect x="{x:g}" y="{y:g}" width="{width:g}" height="{height:g}" '
                               f'fill="#f7f9fc" stroke="#253858" stroke-width="1.5"/>')
@@ -161,10 +169,19 @@ def render_floor_pdf(plan: Plan) -> bytes:
     doc = canvas.Canvas(output, pageCompression=1)
     margin = 36
     for floor in layout.floors:
-        doc.setPageSize((floor.width + 2 * margin, floor.height + 2 * margin + 24))
+        metadata = _floor_metadata_lines(plan, floor, font_name)
+        header_extra = 11 * len(metadata)
+        # Keep the map's coordinates/scale identical; add a small metadata
+        # legend above the existing canvas instead of squeezing table labels.
+        doc.setPageSize((floor.width + 2 * margin, floor.height + 2 * margin + 24 + header_extra))
         doc.setTitle(f"Seating floor maps — {plan.session_id}")
+        title_y = floor.height + margin + 22 + header_extra
         doc.setFont(font_name, 13)
-        doc.drawString(margin, floor.height + margin + 22, f"Floor: {floor_name(plan, floor.zone_id)} — {plan.session_id}")
+        doc.drawString(margin, title_y, f"Floor: {floor_name(plan, floor.zone_id)} — {plan.session_id}")
+        if metadata:
+            doc.setFont(font_name, 9)
+            for index, line in enumerate(metadata, start=1):
+                doc.drawString(margin, title_y - index * 11, line)
         doc.saveState()
         doc.setStrokeColorRGB(0.39, 0.45, 0.55)
         doc.setLineWidth(1.5)
@@ -205,6 +222,67 @@ def _wrap_card(text: str, font: str, font_size: float, max_width: float) -> list
     return lines
 
 
+def _optional_metadata_lines(labels: list[str], font: str, width: float, limit: int) -> list[str]:
+    """Fit bounded venue labels or explicitly point to full exports.
+
+    A verbose tag is optional metadata, not permission to hide a name or
+    make an otherwise printable card fail. JSON/HTML keep complete tags.
+    """
+    lines = []
+    omitted = False
+    for label in filter(None, labels):
+        try:
+            _check_pdf_text([label], font)
+            wrapped = _wrap_card(" ".join(label.split()), font, 9, width)
+        except ValueError:
+            omitted = True
+            continue
+        if len(lines) + len(wrapped) > limit:
+            omitted = True
+            continue
+        lines.extend(wrapped)
+    if omitted:
+        fallback = next((message for message in (
+            "More venue attributes: see table list / JSON", "See venue JSON",
+        ) if pdfmetrics.stringWidth(message, font, 9) <= width), "")
+        if fallback:
+            lines = lines[:max(0, limit - 1)] + [fallback]
+    return lines
+
+
+def _floor_metadata_lines(plan: Plan, floor: FloorLayout, font: str) -> list[str]:
+    labels = [venue_attribute_label("Floor", floor_attributes(plan, floor.zone_id))]
+    labels.extend(f"{table.table_id}: {venue_attribute_label('Table', table.properties)}"
+                  for table in plan.tables if table.zone_id == floor.zone_id and table.properties)
+    return _optional_metadata_lines(labels, font, floor.width, 6)
+
+
+def _card_metadata_lines(plan: Plan, table, font: str, width: float) -> list[str]:
+    return _optional_metadata_lines([
+        venue_attribute_label("Floor", floor_attributes(plan, table.zone_id)),
+        venue_attribute_label("Table", table.properties),
+    ], font, width, 2)
+
+
+def _fit_card(entries: list[str], font: str, max_font: int, width: float, height: float):
+    for fontsize in range(max_font, 9, -1):
+        try:
+            lines = [line for entry in entries for line in
+                     _wrap_card(entry, font, fontsize, width)]
+        except ValueError:
+            continue
+        if len(lines) * fontsize * 1.3 <= height:
+            return fontsize, lines
+    return None
+
+
+def _draw_card_metadata(doc, center_x: float, bottom: float, lines: list[str], font: str) -> None:
+    if lines:
+        doc.setFont(font, 9)
+        for index, line in enumerate(lines):
+            doc.drawCentredString(center_x, bottom + (len(lines) - 1 - index) * 11, line)
+
+
 def render_table_cards_pdf(plan: Plan, *, cards_per_page: int = 1) -> bytes:
     """Print one A5 card by default, or an A4 cut-ready grid of 2 or 4 cards."""
     if cards_per_page not in (1, 2, 4):
@@ -239,21 +317,21 @@ def render_table_cards_pdf(plan: Plan, *, cards_per_page: int = 1) -> bytes:
             entries = [line for group in groups for line in party_lines(group, totals)]
             if not entries:
                 entries = ["No assigned groups"]
-            for fontsize in range(18, 9, -1):
-                try:
-                    lines = [line for entry in entries for line in
-                             _wrap_card(entry, font, fontsize, width - 70)]
-                except ValueError:
-                    continue
-                if len(lines) * fontsize * 1.3 <= height - 95:
-                    break
-            else:
+            metadata = _card_metadata_lines(plan, table, font, width - 70)
+            reserve = 11 * len(metadata) + 8 if metadata else 0
+            fitted = _fit_card(entries, font, 18, width - 70, height - 95)
+            if fitted is None:
                 raise ValueError(f"Table {table.table_id} has too much text for one printable card at 10pt or larger")
+            fontsize, lines = fitted
+            if len(lines) * fontsize * 1.3 > height - 95 - reserve:
+                # Preserve the original printable names and their size.
+                metadata = []
             doc.setFont(font, fontsize)
             start_y = height - 85
             for line in lines:
                 doc.drawString(35, start_y, line)
                 start_y -= fontsize * 1.3
+            _draw_card_metadata(doc, width / 2, 20, metadata, font)
             doc.showPage()
     else:
         # Two landscape A5 signs fit on portrait A4; four smaller cards
@@ -297,20 +375,20 @@ def render_table_cards_pdf(plan: Plan, *, cards_per_page: int = 1) -> bytes:
                 entries = ["No assigned groups"]
             available_width = cell_width - 50
             start_y = cell_height - 76
-            for fontsize in range(18 if cards_per_page == 2 else 16, 9, -1):
-                try:
-                    lines = [line for entry in entries for line in
-                             _wrap_card(entry, font, fontsize, available_width)]
-                except ValueError:
-                    continue
-                if len(lines) * fontsize * 1.3 <= start_y - 22:
-                    break
-            else:
+            metadata = _card_metadata_lines(plan, table, font, available_width)
+            reserve = 11 * len(metadata) + 6 if metadata else 0
+            max_font = 18 if cards_per_page == 2 else 16
+            fitted = _fit_card(entries, font, max_font, available_width, start_y - 22)
+            if fitted is None:
                 raise ValueError(f"Table {table.table_id} has too much text for {cards_per_page} cards per page at 10pt or larger. Choose fewer cards per page.")
+            fontsize, lines = fitted
+            if len(lines) * fontsize * 1.3 > start_y - 22 - reserve:
+                metadata = []
             doc.setFont(font, fontsize)
             for line in lines:
                 doc.drawString(25, start_y, line)
                 start_y -= fontsize * 1.3
+            _draw_card_metadata(doc, center_x, 15, metadata, font)
             doc.restoreState()
         if plan.tables:
             doc.showPage()

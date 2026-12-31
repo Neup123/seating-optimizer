@@ -77,6 +77,7 @@ def migrate_instance(rule: Any) -> GenericRule | None:
     meta = {
         "id": source["id"], "name": source.get("name") or "",
         "description": source.get("description") or "",
+        "color": source.get("color", "auto"), "icon": source.get("icon", "auto"),
         "enabled": source.get("enabled", True),
         "mode": source["mode"], "weight": source.get("weight"),
         "legacy_source": source,
@@ -95,6 +96,8 @@ def migrate_instance(rule: Any) -> GenericRule | None:
     elif shape == "table_property_need":
         data = dict(engine="venue", mechanism="property_need",
                     criterion=_criterion(p), property=p.get("property"),
+                    property_scope=p.get("property_scope", "table"),
+                    property_match=p.get("property_match", "present"),
                     polarity="penalty" if source["mode"] == "soft" else None)
     elif shape == "pair":
         data = dict(engine="inter", mechanism="pair_relation",

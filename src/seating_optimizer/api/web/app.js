@@ -1,7 +1,9 @@
 /* Phase 3: an API-driven visual client, with no seating or rule evaluation. */
 import { floorDisplayName, renderPlanWorkspace } from "./plan-workspace.js";
 import { tableFitsRoom, appendRoomMarkers } from "./room-outline.js";
-import { renderGenericRules, tablePropertyVocabulary, displayRuleName, describeRuleEffect, ruleCounts, SPLIT_TERM_LABELS } from "./v2-rules.js";
+import { renderGenericRules, displayRuleName, describeRuleEffect, ruleCounts, SPLIT_TERM_LABELS } from "./v2-rules.js";
+import { attributeKey, attributeVocabulary, normalizeTags, attachAttributeSuggestions, attributeValues, normalizeAttributeValue } from "./attribute-vocabulary.js";
+import { renderScoreBadge, renderScoreLegend, formatSignedPoints, scoreScale, planScoreScale, styleRuleRow } from "./rule-visuals.js";
 const SVG_NS = "http://www.w3.org/2000/svg";
 const SCREENS = [["import", "Guest import"], ["rules", "Rules"], ["map", "Venue map"], ["plan", "Seating plan"]];
 const LIST_VIEWS = new Set(["people", "people-floor", "groups", "groups-table", "not-seated"]);
@@ -17,7 +19,7 @@ const TEMPLATES_KEY = "seating-optimizer:templates:v2";
 const LEGACY_TEMPLATES_KEY = "seating-optimizer:templates:v1";
 const SESSION_RETENTION_MS = 7 * 24 * 60 * 60 * 1000; // Seven days since last saved change.
 const SESSION_FIELDS = ["screen", "view", "importFile", "preview", "mapping", "importResult",
-  "guests", "ruleEngine", "ruleMechanism", "ruleQuery", "expandedRuleId", "rules", "nextRule", "zones", "tables", "layout",
+  "guests", "nextManualGuestId", "guestEditorScope", "guestEditorTarget", "guestEditorField", "ruleEngine", "ruleMechanism", "rulePresetId", "ruleQuery", "expandedRuleId", "rules", "nextRule", "zones", "tables", "layout",
   "focusedFloor", "sessionId", "seconds", "reviewListMode", "plan", "lastGoodPlan", "planStale", "cardsPerPage", "includeReasons", "listFields", "notice", "error", "templateName", "templateSelected", "templateDrawerOpen", "selectedPlanItem", "expandedPartyKey", "workspaceQuery", "workspaceFloor", "workspaceSort", "focusedTableId", "printFormat", "manualInstructions", "nextManualId", "advancedSolver"];
 
 function storedJSON(key, fallback) {
@@ -123,6 +125,25 @@ export function renamedTableState(tables, layout, rules, instructions, oldId, ne
       if (tableId === oldId) instruction.guest_tables[guestId] = nextId;
   }
   return copy;
+}
+
+/** Zone owns floor scoring metadata; the portable drawing mirrors it.
+ * A validated portable-layout import deliberately adopts the drawing's value
+ * (including explicit []). The import API fills omitted metadata from the
+ * supplied existing zones; older snapshots with no mirror keep canonical tags.
+ */
+function syncFloorMetadata(zones, layout, from = "zone") {
+  const byId = new Map(zones.map(zone => [zone.id, zone]));
+  for (const floor of layout.floors || []) {
+    const zone = byId.get(floor.zone_id);
+    if (!zone) continue;
+    const defined = Array.isArray(floor.properties);
+    const value = from === "drawing" && defined ? floor.properties :
+      (Array.isArray(zone.properties) ? zone.properties : (defined ? floor.properties : []));
+    zone.properties = [...value];
+    floor.properties = [...value];
+  }
+  for (const zone of zones) if (!Array.isArray(zone.properties)) zone.properties = [];
 }
 
 function syncDrawingMetadata(tables, layout, from = "table") {
@@ -304,11 +325,81 @@ function patternCountError(value) {
   }
   return "Enter a whole number from 0 to 100000 (no blanks or fractions).";
 }
-function parseTableProperties(input) {
-  const tags = String(input || "").split(",").map(tag => tag.trim()).filter(Boolean);
-  if (new Set(tags.map(tag => tag.toLocaleLowerCase())).size !== tags.length)
-    throw Error("Table property names must be unique (case-insensitive).");
-  return tags;
+const propertyKey = attributeKey;
+function propertyLabel(value) { return propertyKey(value) === "accessible" ? "Accessible" : value; }
+
+function propertySelection(input) {
+  // A JSON array preserves an older layout's explicit property spelling
+  // (even a legacy literal comma) instead of silently splitting it on save.
+  let tags;
+  try { tags = JSON.parse(input || "[]"); }
+  catch (_) { throw Error("Choose valid attributes."); }
+  if (!Array.isArray(tags) || tags.some(tag => typeof tag !== "string" || !tag.trim()))
+    throw Error("Choose valid attributes.");
+  const normalized = normalizeTags(tags);
+  if (normalized.length !== tags.length)
+    throw Error("Attribute names must be unique (case-insensitive).");
+  return normalized;
+}
+function typedProperties(value, vocabulary) {
+  const text = value.trim();
+  if (!text) return [];
+  const suggestions = new Map(vocabulary.map(tag => [propertyKey(tag), tag]));
+  // Selecting an explicit legacy tag that happens to contain a comma must
+  // preserve that tag. Otherwise a comma-paste adds multiple textual tags.
+  const exact = suggestions.get(propertyKey(text));
+  if (exact) return [exact];
+  return normalizeTags(text).map(tag => suggestions.get(propertyKey(tag)) || tag);
+}
+function pickerValues(container, id, includeDraft = false) {
+  const hidden = Array.from(container.querySelectorAll("input[type=hidden]")).find(input => input.id === id);
+  if (!hidden) throw Error("The attribute editor is unavailable.");
+  const selected = propertySelection(hidden.value);
+  if (!includeDraft) return selected;
+  // Create floor/table is an explicit action: include any intentionally
+  // entered attribute still in the picker instead of discarding it silently.
+  const picker = hidden.closest(".attribute-picker");
+  const pending = picker.querySelector('input[type="text"]').value.trim();
+  if (!pending) return selected;
+  const vocabulary = [...picker.querySelectorAll("datalist option")].map(option => option.value);
+  const added = typedProperties(pending, vocabulary);
+  if (!added.length) throw Error("Enter at least one attribute.");
+  return normalizeTags([...selected, ...added]);
+}
+function attributeFocus(id) {
+  const picker = document.getElementById(id)?.closest(".attribute-picker");
+  const active = document.activeElement;
+  if (!picker || !active || !picker.contains(active)) return null;
+  return { id, key: active.dataset.attributeKey ?? null };
+}
+function propertyDraft(id) {
+  return document.getElementById(id)?.closest(".attribute-picker")
+    ?.querySelector("input[type=text]")?.value || "";
+}
+function restorePropertyDraft(id, text) {
+  if (!text.trim()) return;
+  const input = document.getElementById(id + "-tag");
+  if (input) {
+    input.value = text;
+    input.dispatchEvent(new window.Event("input", {bubbles:true}));
+  }
+}
+function propertyDraftError(id, message) {
+  const picker = document.getElementById(id)?.closest(".attribute-picker");
+  const feedback = picker?.querySelector(".property-feedback");
+  if (feedback) {
+    feedback.textContent = message;
+    feedback.hidden = false;
+  }
+  picker?.querySelector("input[type=text]")?.focus();
+}
+function restoreAttributeFocus(snapshot) {
+  if (!snapshot) return;
+  const picker = document.getElementById(snapshot.id)?.closest(".attribute-picker");
+  if (!picker) return;
+  const checkbox = [...picker.querySelectorAll("input[type=checkbox]")]
+    .find(check => check.dataset.attributeKey === snapshot.key);
+  (checkbox || picker.querySelector("input[type=text]"))?.focus({preventScroll:true});
 }
 function encodeBytes(bytes) {
   let binary = "";
@@ -358,7 +449,8 @@ export function createApp(root, api = createGateway()) {
     return {
       screen: "import", view: "table", viewContent: null, viewError: "",
       importFile: null, preview: null, mapping: {}, confirmedImport: null, importResult: null, guests: [],
-      catalog: [], statusCapabilities: null, ruleEngine: "intra", ruleMechanism: "split_term", ruleQuery: "", expandedRuleId: null, rules: [], nextRule: 1,
+      nextManualGuestId: 1, guestEditorScope: "family", guestEditorTarget: "", guestEditorField: "",
+      catalog: [], statusCapabilities: null, ruleEngine: "intra", ruleMechanism: "split_term", rulePresetId: "", ruleQuery: "", expandedRuleId: null, rules: [], nextRule: 1,
       zones: [], tables: [], layout: { floors: [] }, focusedFloor: "",
       sessionId: "session-" + Date.now().toString(36), seconds: 5, reviewListMode:"table", advancedSolver: false, solving: false, plan: null, lastGoodPlan: null, planStale: false, pendingNewSession: false, restoredAfterFailure: false, mobileVenuePane: "map", editingRoomOutline: false, roomDraft: null, markerDraft: null, pendingTableRename: {}, cardsPerPage: 1, includeReasons: false, listFields: [],
        selectedPlanItem: null, expandedPartyKey: null, workspaceQuery: "", workspaceFloor: "",
@@ -367,7 +459,7 @@ export function createApp(root, api = createGateway()) {
        reassignResponse: null, reassignPlaceType: "table",
        reassignPlaceId: "", reassignAllowSplit: false,
       notice: "", error: false, retryAction: null,
-      templateName: "", templateSelected: "", templateDrawerOpen: false, storageWarning: "", validatedTables: {}
+      templateName: "", templateSelected: "", templateDrawerOpen: false, storageWarning: "", validatedTables: {}, validatedFloors: {}
     };
   }
   const state = emptySession();
@@ -388,6 +480,18 @@ export function createApp(root, api = createGateway()) {
   }
   // Uncommitted invalid text stays visible through re-renders, but never enters rules.
   const invalidPatternDrafts = new WeakMap();
+  // The canonical record, not its transient DOM editor, owns the most
+  // recent validation request. A re-render/screen switch must not let an
+  // older response overwrite a newer attribute or drawing edit.
+  const venueEditRevisions = new WeakMap();
+  function beginVenueEdit(record) {
+    const revision = Symbol();
+    venueEditRevisions.set(record, revision);
+    return revision;
+  }
+  function isCurrentVenueEdit(record, revision) {
+    return venueEditRevisions.get(record) === revision;
+  }
   const savedTemplates = storedJSON(TEMPLATES_KEY, storedJSON(LEGACY_TEMPLATES_KEY, []));
   const templates = Array.isArray(savedTemplates) ? savedTemplates : [];
   const previous = recentSession(SESSION_KEY) || recentSession(LEGACY_SESSION_KEY);
@@ -403,6 +507,7 @@ export function createApp(root, api = createGateway()) {
     state.needsMigration = previous.version === 1 || state.rules.some(rule => rule.shape);
     state.error = false;
   }
+  syncFloorMetadata(state.zones, state.layout);
   // A spreadsheet's raw base64 bytes are never restored into the next saved snapshot.
   if (state.importFile?.content_base64) {
     state.importFile = { filename: state.importFile.filename };
@@ -420,6 +525,8 @@ export function createApp(root, api = createGateway()) {
   let working = false;
   let noticesIssued = 0;
   let confirmingErase = false;
+  let manualGuestAddOpen = false;
+  let manualGuestFamily = "";
 
   function hasInvalidStoredPatternCounts(rules) {
     return (rules || []).some(rule => rule.enabled !== false && rule.shape === "global_pattern" &&
@@ -472,6 +579,7 @@ export function createApp(root, api = createGateway()) {
     if (configuredTables().length !== state.tables.length)
       throw Error("All configured tables need a positive chair capacity.");
     syncDrawingMetadata(state.tables, state.layout);
+    syncFloorMetadata(state.zones, state.layout);
     return deepCopy({
       version: 2, name, zones: state.zones, tables: state.tables,
       layout: state.layout, rules: state.rules
@@ -489,7 +597,9 @@ export function createApp(root, api = createGateway()) {
     state.roomDraft = null;
     state.markerDraft = null;
     state.pendingTableRename = {};
+    state.validatedFloors = {};
     syncDrawingMetadata(state.tables, state.layout);
+    syncFloorMetadata(state.zones, state.layout);
     state.rules = copy.rules;
     for (const rule of state.rules) {
       if (rule.mechanism && !rule.name?.trim()) rule.name = displayRuleName(rule);
@@ -587,12 +697,14 @@ export function createApp(root, api = createGateway()) {
   function configuredTables() { return state.tables.filter(t => Number.isInteger(Number(t.capacity)) && Number(t.capacity) > 0); }
   function projectProblem() {
     assertValidPatternCounts();
-    if (!state.guests.length) throw Error("Import valid guests before solving.");
+    if (!state.guests.length) throw Error("Import or add valid guests before solving.");
     if (!state.tables.length || !state.zones.length) throw Error("Configure tables and floors before solving.");
     if (configuredTables().length !== state.tables.length) throw Error("Every table requires its own positive chair capacity.");
+    syncFloorMetadata(state.zones, state.layout);
+    syncDrawingMetadata(state.tables, state.layout);
     return {
       session_id: state.sessionId,
-      zones: state.zones.map(z => ({ id: z.id, name: z.name })),
+      zones: state.zones.map(z => ({ id: z.id, name: z.name, properties: [...(z.properties || [])] })),
       tables: state.tables.map(t => ({ id: t.id, zone_id: t.zone_id,
         capacity: Number(t.capacity), name: t.name || null, properties: [...(t.properties || [])],
         small_group_priority: Boolean(t.small_group_priority) })),
@@ -688,7 +800,7 @@ export function createApp(root, api = createGateway()) {
     const text = element("div");
     const title = SCREENS.find(([screen]) => screen === state.screen)?.[1] || "Seating Plan";
     const subtitles = {
-      import: "Map registration fields for use in rules",
+      import: "Import or edit guests and family attributes for rules",
       rules: "Define who, what, where and priority",
       map: "Place tables and set chair counts",
       plan: "Solve and review the operator's choices"
@@ -741,6 +853,257 @@ export function createApp(root, api = createGateway()) {
     root.append(shell);
   }
 
+  function guestGroups() {
+    const groups = new Map();
+    for (const guest of state.guests) {
+      const id = guest.group_id || "guest:" + guest.id;
+      if (!groups.has(id)) groups.set(id, []);
+      groups.get(id).push(guest);
+    }
+    return groups;
+  }
+
+  function newGuestIdentity(prefix) {
+    // Persist the counter; never derive identity from a mutable display name.
+    let id;
+    if (!Number.isSafeInteger(state.nextManualGuestId) || state.nextManualGuestId < 1 || state.nextManualGuestId>=Number.MAX_SAFE_INTEGER-1)
+      state.nextManualGuestId = 1;
+    do { id = prefix + state.nextManualGuestId++; }
+    while (state.guests.some(g => g.id === id || g.group_id === id) ||
+      (state.manualInstructions || []).some(instruction => instruction.group_id === id) ||
+      state.rules.some(rule => rule.target===id || rule.targets?.includes(id) ||
+        rule.criterion?.field==="party" && rule.criterion.value===id));
+    return id;
+  }
+
+  function renderGuestEditor() {
+    const area = card("Guests and family attributes",
+      "Add people manually or edit imported values. Attributes do not change seating until you enable a rule that uses them.");
+    area.id = "guest-attribute-editor";
+    const groups = guestGroups();
+    const groupLabel = members => {
+      const label=importedPartyName(members[0]);
+      const namedMembers=members.map(member=>member.name).filter(name=>name!==label).slice(0,3);
+      return label + " · " + members.length + (members.length===1 ? " person" : " people") +
+        (namedMembers.length && !namedMembers.every(name=>/ \(\d+\/\d+\)$/.test(name)) ? " · " + namedMembers.join(", ") : "");
+    };
+    // Use real stored IDs, not display names, for every selection. Distinct
+    // families or people can legitimately share the same visible name.
+    const families = [...groups].map(([id,members]) => [id, groupLabel(members)]);
+    // Distinguish even identical family labels without displaying technical IDs.
+    const labels=new Map();
+    for (const [,label] of families) labels.set(label,(labels.get(label)||0)+1);
+    const labelIndex=new Map();
+    for (const choice of families) if (labels.get(choice[1])>1) {
+      const label=choice[1], index=(labelIndex.get(label)||0)+1; labelIndex.set(label,index);
+      choice[1]=label+" (group "+index+")";
+    }
+    const add = element("details", "manual-guest-add");
+    add.open = manualGuestAddOpen || !state.guests.length;
+    add.addEventListener("toggle",()=>{if (add.isConnected) manualGuestAddOpen=add.open;});
+    add.append(element("summary", "", "Add a person manually"));
+    const form = element("form", "stack");
+    const name = textField("Guest name", "", () => {}, {id:"manual-guest-name", placeholder:"Enter the person's name"});
+    // The sentinel cannot collide with an actual imported group ID.
+    let newFamilyChoice="__new_family__";
+    while(groups.has(newFamilyChoice)) newFamilyChoice+="_";
+    const family = selectField("Family", [["", "Individual (no family group)"],
+      [newFamilyChoice, "Create a family"], ...families], groups.has(manualGuestFamily)?manualGuestFamily:"", () => {}, {id:"manual-guest-family"});
+    const familyName = textField("New family name", "", () => {}, {id:"manual-family-name",placeholder:"Enter a family name"});
+    familyName.hidden = true;
+    family.querySelector("select").addEventListener("change", event => {
+      familyName.hidden = event.target.value !== newFamilyChoice;
+    });
+    const chair = element("label", "check-inline");
+    const chairInput = document.createElement("input");
+    chairInput.type = "checkbox"; chairInput.id = "manual-guest-chair"; chairInput.checked = true;
+    chair.append(chairInput, element("span", "", "Needs a chair (uncheck only for a lap infant)"));
+    const create = element("button", "secondary small", "Add person");
+    create.type = "submit"; create.id = "add-manual-guest";
+    form.append(grid(name,family),familyName,chair,create);
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      if (working) return announce("Wait for the current import or solve step to finish.", true);
+      const personName = name.querySelector("input").value.trim();
+      const familyChoice = family.querySelector("select").value;
+      const newName = familyName.querySelector("input").value.trim();
+      if (!personName) return announce("Enter the guest's name before adding a person.",true);
+      if (familyChoice === newFamilyChoice && !newName)
+        return announce("Enter a name for the new family.",true);
+      // Imported single-person groups have a stable party key even when
+      // group_id is absent. Convert that one individual to a real group
+      // using its already existing party key if another person joins it.
+      let group = null, label = null;
+      if (familyChoice === newFamilyChoice) {
+        group = newGuestIdentity("manual-family-"); label = newName;
+      } else if (familyChoice) {
+        const members = guestGroups().get(familyChoice);
+        if (!members) return announce("That family is no longer available. Choose again.", true);
+        group = familyChoice; label = importedPartyName(members[0]);
+        for (const member of members) {
+          if (!member.group_id) member.group_id = group;
+          if (!member.group_name) member.group_name = label;
+        }
+      }
+      const guest = {id:newGuestIdentity("manual-guest-"),name:personName,
+        group_id:group,group_name:label,requires_chair:chairInput.checked,attributes:{}};
+      state.guests.push(guest);
+      manualGuestAddOpen=true; manualGuestFamily=group || "";
+      state.guestEditorScope = "guest"; state.guestEditorTarget = guest.id; state.guestEditorField = "";
+      invalidate(); state.retryAction = null;
+      announce("Added " + guest.name + ". Add more people or set attributes below.");
+    });
+    add.append(form); area.append(add);
+    if (!state.guests.length) {
+      area.append(element("p", "empty", "No guests yet. Import a spreadsheet or add a person above."));
+      return area;
+    }
+    area.append(element("h3", "", "Edit an attribute"));
+    const scope = state.guestEditorScope === "guest" ? "guest" : "family";
+    const targetChoices = scope === "family" ? families : state.guests.map(g =>
+      [g.id,g.name + (g.group_name && g.group_name !== g.name ? " · " + g.group_name : "")]);
+    const selected = targetChoices.some(([id]) => id === state.guestEditorTarget) ? state.guestEditorTarget : "";
+    area.append(grid(selectField("Apply to", [["guest","One person"],["family","All members of a family"]],scope,value=>{
+      state.guestEditorScope = value; state.guestEditorTarget = ""; state.guestEditorField = ""; render();
+    },{id:"guest-scope"}), selectField(scope === "family" ? "Family" : "Guest",
+      [["",scope === "family" ? "Choose a family" : "Choose a guest"],...targetChoices],selected,value=>{
+        state.guestEditorTarget=value; state.guestEditorField=""; render();
+    },{id:"guest-attribute-target"})));
+    if (!selected) {
+      area.append(element("p", "muted", "Choose the exact person or family you want to edit. No attribute is selected by default."));
+      return area;
+    }
+    const selectedMembers = scope === "family" ? groups.get(selected) : state.guests.filter(g=>g.id===selected);
+    if (!selectedMembers?.length) return area;
+    const allFields = [...new Set(state.guests.flatMap(g=>Object.keys(g.attributes || {})))].sort((a,b)=>a.localeCompare(b));
+    const fieldHeaders = importColumnHeaders();
+    const fields = [...new Set(selectedMembers.flatMap(g=>Object.keys(g.attributes || {})))].sort((a,b)=>a.localeCompare(b));
+    const valuesFor = field => selectedMembers.map(g=>g.attributes && Object.hasOwn(g.attributes,field) ?
+      normalizeAttributeValue(g.attributes[field]) : undefined);
+    const fieldName = key => attributeLabel(key,fieldHeaders);
+    const displayValue = value => value === undefined || value === "" ? "Not set" : String(value);
+    const valueKey = value => value===undefined||value==="" ? "missing" : typeof value === "string" && value ? JSON.stringify(normalizeTags(value).map(attributeKey).sort()) : JSON.stringify([typeof value,value]);
+    const shared = values => values.length>0 && values.every(value=>valueKey(value)===valueKey(values[0]));
+    const existing = element("div","stack guest-attribute-values");
+    if (fields.length) {
+      const table = element("table");
+      const header = element("tr");
+      ["Attribute",scope === "family" ? "Current family values" : "Current value",""].forEach(t=>header.append(element("th","",t)));
+      table.append(append(element("thead"),header));
+      const body = element("tbody");
+      for (const field of fields) {
+        const values = valuesFor(field);
+        const unique = [...new Map(values.map(value=>[valueKey(value),displayValue(value)])).values()];
+        const line = element("tr");
+        const contents = unique.length === 1 ? unique[0] : "Mixed: " + unique.join(" · ");
+        line.append(element("td","",fieldName(field)),element("td","",contents),
+          append(element("td"),action("Edit",()=>{
+            state.guestEditorField=field; render(); root.querySelector("#guest-attribute-value")?.focus();
+          },"quiet small")));
+        body.append(line);
+      }
+      table.append(body); existing.append(append(element("div","table-scroll"),table));
+    } else existing.append(element("p","muted","No attributes are set for this selection yet."));
+    area.append(existing);
+    const editor = element("form","stack guest-attribute-form");
+    const field = textField("Attribute field",state.guestEditorField || "",()=>{},
+      {id:"guest-attribute-field",placeholder:"Choose or type a field, for example language"});
+    const value = textField("Values", "", ()=>{},
+      {id:"guest-attribute-value",placeholder:"Choose or type one or more comma-separated values"});
+    const fieldInput = field.querySelector("input"), valueInput = value.querySelector("input");
+    const fieldSuggestions = attachAttributeSuggestions(fieldInput,"guest-attribute-fields",allFields);
+    const valueSuggestions = attachAttributeSuggestions(valueInput,"guest-attribute-values",[]);
+    const knownHint = element("p","muted");
+    // In addition to typing, offer explicit additions from the same observed
+    // vocabulary; native datalist matching does not support a multi-token
+    // suffix consistently across browsers.
+    const knownSelect = selectField("Add an existing value", [["","Choose an existing value"]], "", next=>{
+      if (!next) return;
+      valueInput.value = normalizeTags([...normalizeTags(valueInput.value),next]).join(", ");
+      knownSelect.querySelector("select").value="";
+    },{id:"guest-attribute-known-value"});
+    const resolveField = raw => {
+      const typed=raw.trim();
+      const matches=allFields.filter(key=>attributeKey(key)===attributeKey(typed));
+      if(allFields.includes(typed))return {key:typed,ambiguous:false};
+      return {key:matches.length===1?matches[0]:typed,ambiguous:matches.length>1};
+    };
+    const clear = action("Clear this attribute",()=>{
+      const {key,ambiguous}=resolveField(fieldInput.value);
+      if(ambiguous)return announce("More than one field has that name. Choose its exact spelling.",true);
+      if (!key || !selectedMembers.some(g=>Object.hasOwn(g.attributes || {},key)))
+        return announce("Choose an existing attribute to clear.", true);
+      if (working) return announce("Wait for the current import or solve step to finish.", true);
+      // Compact explicit removal applies only to the selected scope and field.
+      for (const guest of selectedMembers)
+        guest.attributes = Object.fromEntries(Object.entries(guest.attributes || {}).filter(([k])=>k!==key));
+      state.guestEditorField=key; invalidate(); state.retryAction=null;
+      announce("Cleared " + fieldName(key) + " from " + selectedMembers.length +
+        (selectedMembers.length===1 ? " person." : " family members."));
+    },"quiet small","clear-guest-attribute");
+    const apply = element("button","secondary","Apply attribute");
+    apply.type="submit"; apply.id="apply-guest-attribute";
+    const refresh = (prefill=true) => {
+      const {key,ambiguous}=resolveField(fieldInput.value);
+      if(!ambiguous)fieldInput.value=key;
+      const local = key ? valuesFor(key) : [];
+      const observed = state.guests.flatMap(g=>attributeValues(g.attributes && Object.hasOwn(g.attributes,key) ? g.attributes[key] : undefined));
+      const scalarTypes = [...new Set(observed.map(v=>typeof v))];
+      const numeric = scalarTypes.length===1 && scalarTypes[0]==="number";
+      const boolean = scalarTypes.length===1 && scalarTypes[0]==="boolean";
+      if (prefill) {
+        const same = shared(local);
+        valueInput.value = same && local[0]!==undefined ? String(local[0]) : "";
+      }
+      const suggestions = numeric || boolean ? [...new Set(observed.map(String))] :
+        normalizeTags([...observed.filter(v=>typeof v==="string"),...attributeVocabulary(state)]);
+      valueSuggestions.replaceChildren(...suggestions.map(v=>{
+        const option=element("option"); option.value=v; return option;
+      }));
+      const select = knownSelect.querySelector("select");
+      select.replaceChildren(append(element("option","","Choose an existing value")));
+      select.options[0].value="";
+      for (const suggestion of suggestions) {
+        const option=element("option","",suggestion); option.value=suggestion; select.append(option);
+      }
+      knownSelect.hidden=numeric||boolean;
+      knownHint.textContent = numeric ? "This is a numeric field. Enter a number to keep numeric comparisons available." :
+        boolean ? "This is a true/false field. Choose or type true or false." :
+        "Separate multiple values with commas. Existing values are suggestions; they do not activate any rule.";
+      if (local.length && !shared(local)) knownHint.textContent +=
+        " Members have different current values; applying replaces this field for every selected member.";
+    };
+    fieldInput.addEventListener("change",()=>refresh(true));
+    editor.addEventListener("submit",event=>{
+      event.preventDefault();
+      if (working) return announce("Wait for the current import or solve step to finish.", true);
+      const {key,ambiguous}=resolveField(fieldInput.value);
+      // Preserve arbitrary existing imported keys, including e.g. Age (years).
+      // Reserve only dangerous object-property names or NEW rule expressions.
+      if(ambiguous)return announce("More than one field has that name. Choose its exact spelling.",true);
+      const reserved=["name","party","party_size","youngest_age(family)","oldest_age(family)"].includes(key)||/^(min|max|any|any_tag)\(.+\)$/.test(key);
+      if(!key||/[\r\n\x00]/.test(key)||["__proto__","prototype","constructor"].includes(key)||!allFields.includes(key)&&reserved)
+        return announce("Choose or enter a nonempty attribute field name, not a reserved guest or rule field.",true);
+      const observed = state.guests.flatMap(g=>attributeValues(g.attributes && Object.hasOwn(g.attributes,key) ? g.attributes[key] : undefined));
+      const raw=valueInput.value.trim();
+      let normalized;
+      if (observed.length && observed.every(v=>typeof v==="number")) {
+        normalized=Number(raw); if (!raw || !Number.isFinite(normalized)) return announce("Enter a valid number for this attribute.",true);
+      } else if (observed.length && observed.every(v=>typeof v==="boolean")) {
+        if (!["true","false"].includes(raw.toLowerCase())) return announce("Enter true or false for this attribute.",true);
+        normalized=raw.toLowerCase()==="true";
+      } else normalized=normalizeAttributeValue(raw);
+      if (normalized === "") return announce("Enter at least one value, or use Clear this attribute to remove it.",true);
+      for (const guest of selectedMembers) guest.attributes={...(guest.attributes || {}),[key]:normalized};
+      state.guestEditorField=key; invalidate(); state.retryAction=null;
+      announce("Updated " + fieldName(key) + " for " + selectedMembers.length +
+        (selectedMembers.length===1 ? " person." : " family members."));
+    });
+    editor.append(field,fieldSuggestions,value,valueSuggestions,knownSelect,knownHint,row(apply,clear));
+    area.append(editor); refresh();
+    return area;
+  }
+
   function renderImport() {
     const blocked = message => {
       state.retryAction = null;
@@ -749,10 +1112,13 @@ export function createApp(root, api = createGateway()) {
     const importStep = task => working
       ? blocked("An import step is still running. Wait for it to finish.")
       : attempt(task);
+    const ownMapping = header => Object.hasOwn(state.mapping,header) && typeof state.mapping[header]==="string" ? state.mapping[header] : "";
+    const effectiveMapping = () => Object.fromEntries((state.preview?.headers||[]).map(header=>
+      [header,ownMapping(header)||"attribute."+header]));
+    const ownSample = (entry, header) => entry && Object.hasOwn(entry,header) ? entry[header] : undefined;
     const changeMapping = (header, target) => {
-      state.mapping = { ...state.mapping };
-      if (target) state.mapping[header] = target;
-      else delete state.mapping[header];
+      if (target) state.mapping = { ...state.mapping,[header]:target };
+      else {state.mapping={...state.mapping};delete state.mapping[header];}
       state.confirmedImport = null;
       render();
     };
@@ -776,8 +1142,8 @@ export function createApp(root, api = createGateway()) {
         state.preview = preview;
         state.mapping = { ...preview.mapping };
         state.importResult = null;
-        state.guests = [];
-        invalidate();
+        // A preview never changes the active guest list or its custom values.
+        // Only a successful explicit Import guests commits the replacement.
         announce("Header preview loaded. Review and confirm the mapping before importing.");
       });
     });
@@ -795,7 +1161,7 @@ export function createApp(root, api = createGateway()) {
         action("Cancel", () => { confirmingErase = false; render(); }, "quiet small", "cancel-clear-guest-data")));
     }
     area.append(privacy);
-    if (!state.preview) return area;
+    if (!state.preview) { area.append(renderGuestEditor()); return area; }
 
     const mappingCard = card("Map columns");
     const confirmed = () => Boolean(state.confirmedImport &&
@@ -816,29 +1182,37 @@ export function createApp(root, api = createGateway()) {
     ["Source column", "Criterion", "Target field", "Preview value"].forEach(t => tr.append(element("th", "", t)));
     head.append(tr); table.append(head);
     const body = element("tbody");
+    const usedIds=new Set();
     state.preview.headers.forEach(header => {
+      const baseId=header.replace(/[^a-z0-9]+/gi,"-").toLowerCase()||"column";
+      let suffix=baseId,index=2;while(usedIds.has(suffix))suffix=baseId+"-"+index++;
+      usedIds.add(suffix);
       const rowEl = element("tr");
       rowEl.append(element("td", "", header));
-      const targetIsCriterion = (state.mapping[header] || "").startsWith("attribute.") ||
-        !["name","size","lap_infants","group_id","group_name"].includes(state.mapping[header]);
+      const value=ownMapping(header);
+      const targetIsCriterion = value.startsWith("attribute.") ||
+        !["name","size","lap_infants","group_id","group_name"].includes(value);
       rowEl.append(element("td", targetIsCriterion ? "criterion-ready" : "muted",
         targetIsCriterion ? "◇ Rule field" : "—"));
       const cell = element("td");
-      const value = state.mapping[header] || "";
       const selected = choices.some(choice => choice[0] === value) ? value :
                        value.startsWith("attribute.") ? "custom" : "";
       const sel = selectField("Mapping for " + header, choices, selected, next => {
-        changeMapping(header, next === "custom" ? "attribute.custom" : next);
-      }, { id: "map-" + header.replace(/[^a-z0-9]+/gi, "-").toLowerCase() });
+        changeMapping(header, next === "custom" ? "attribute." + header.trim() : next);
+      }, { id: "map-" + suffix });
       cell.append(sel);
       if (selected === "custom") {
+        const customId = "custom-" + suffix;
         const custom = textField("Attribute key", value.startsWith("attribute.") ?
-          value.slice(10) : "", next => changeMapping(header, "attribute." + next), {
-          id: "custom-" + header.replace(/[^a-z0-9]+/gi, "-").toLowerCase()
-        });
-        cell.append(custom);
+          value.slice(10) : "", next => changeMapping(header, "attribute." + next.trim()), {id:customId});
+        const fieldSuggestions = [...new Set([...state.preview.headers,
+          ...Object.keys(state.mapping).map(h=>(state.mapping[h] || "").startsWith("attribute.") ? state.mapping[h].slice(10) : "").filter(Boolean),
+          ...state.guests.flatMap(g=>Object.keys(g.attributes || {}))])];
+        cell.append(custom,attachAttributeSuggestions(custom.querySelector("input"),customId+"-suggestions",fieldSuggestions));
       }
-      rowEl.append(cell, element("td", "sample", state.preview.sample_rows[0]?.[header] || "—"));
+      const rawSample=ownSample(state.preview.sample_rows[0],header);
+      const sampleValue=targetIsCriterion?normalizeAttributeValue(rawSample):rawSample;
+      rowEl.append(cell, element("td", "sample", sampleValue===undefined||sampleValue===null||sampleValue==="" ? "—" : String(sampleValue)));
       body.append(rowEl);
     });
     table.append(body); sheet.append(table); mappingCard.append(sheet);
@@ -847,8 +1221,7 @@ export function createApp(root, api = createGateway()) {
     const duplicatesForMapping = () => {
       const mappedSources = new Map();
       for (const header of state.preview?.headers || []) {
-        const target = state.mapping[header];
-        if (!target) continue;
+        const target = ownMapping(header) || "attribute." + header;
         mappedSources.set(target, [...(mappedSources.get(target) || []), header]);
       }
       return [...mappedSources].filter(([, sources]) => sources.length > 1);
@@ -862,6 +1235,8 @@ export function createApp(root, api = createGateway()) {
     const validationIssue = () => {
       if (duplicatesForMapping().length) return "Resolve the duplicate column mappings before importing.";
       const targets = new Set(Object.values(state.mapping));
+      if ([...targets].some(target=>typeof target!=="string"||target.startsWith("attribute.") && !target.slice(10).trim()))
+        return "Choose a nonempty key for every custom attribute.";
       if (!targets.has("name")) return "Map a column to Guest / registration name before importing.";
       if (!targets.has("size")) return "Map a column to Party size before importing.";
       return "";
@@ -886,29 +1261,33 @@ export function createApp(root, api = createGateway()) {
       });
     };
     const buttons = row(iconAction("Confirm preview", "check", () => mappingStep(false, async () => {
-      const file = state.importFile, mapping = state.mapping;
+      const file = state.importFile, mapping = state.mapping, wireMapping=effectiveMapping();
       state.confirmedImport = null;
-      const preview = await api.post("/v1/import/preview", { ...file, mapping, header_aliases: {} });
+      // Explicitly preserve every unmapped header as its original attribute.
+      // Omitting it from the request could accidentally auto-map an optional
+      // core field the operator intentionally chose to leave as custom data.
+      const preview = await api.post("/v1/import/preview", { ...file, mapping:wireMapping, header_aliases: {} });
       if (file !== state.importFile || mapping !== state.mapping)
         return blocked("The mapping changed. Confirm the latest preview before importing.");
       state.preview = preview;
       state.importResult = null;
       if (preview.issues?.some(item => item.severity === "error"))
         return blocked("Import blocked: fix the errors in the preview, then confirm it again.");
-      state.confirmedImport = { file, mapping };
+      state.confirmedImport = { file, mapping, wireMapping };
       announce("Preview confirmed. You can now import the guests.");
     }), "secondary action-with-icon", "preview-mapping", true), iconAction("Import guests", "upload", () => mappingStep(true, async () => {
       const file = state.importFile, mapping = state.mapping;
-      const result = await api.post("/v1/import", { ...file, mapping, header_aliases: {} });
+      const result = await api.post("/v1/import", { ...file, mapping:state.confirmedImport.wireMapping, header_aliases: {} });
       if (file !== state.importFile || mapping !== state.mapping)
         return blocked("The mapping changed. Confirm the latest preview before importing.");
       state.importResult = result;
       if (result.issues.some(i => i.severity === "error")) {
-        state.guests = [];
-        invalidate();
-        announce("Import blocked: fix the reported errors. No rows were silently accepted.", true);
+        announce("Import blocked: fix the reported errors. The current guest list has not been replaced.", true);
       } else {
-        state.guests = result.guests;
+        state.guests = result.guests.map(guest=>({...guest,attributes:Object.fromEntries(
+          Object.entries(guest.attributes || {}).map(([key,value])=>[key,normalizeAttributeValue(value)])
+            .filter(([,value])=>value!==""))}));
+        state.guestEditorTarget=""; state.guestEditorField="";
         // Keep the mapping and file name but not raw base64 source data in localStorage.
         if (state.importFile) state.importFile = { filename: state.importFile.filename };
         state.confirmedImport = null;
@@ -918,6 +1297,7 @@ export function createApp(root, api = createGateway()) {
           const targets=[
             ...(Array.isArray(rule.targets)?rule.targets:[]),
             ...(rule.target?[rule.target]:[]),
+            ...(rule.criterion?.field==="party" && typeof rule.criterion.value==="string"?[rule.criterion.value]:[]),
             ...((rule.engine===undefined && rule.shape==="pair")?
               [rule.parameters?.left,rule.parameters?.right]:[]),
             ...((rule.engine===undefined && rule.shape==="pin")?[rule.parameters?.target]:[])
@@ -935,8 +1315,11 @@ export function createApp(root, api = createGateway()) {
           Boolean(staleRules.length || staleInstructions.length));
       }
     }), "primary action-with-icon", "import-guests", true));
+    mappingCard.append(element("p","muted","Attribute preview values show how comma-separated text will be stored. The spreadsheet sample below stays as read by the API."));
+    if (state.guests.length) mappingCard.append(element("p","problem","Import guests replaces the current guest list and its manual edits. Preview confirmation alone never changes them."));
     mappingCard.append(buttons);
     area.append(mappingCard);
+    if (state.guests.length) area.append(renderGuestEditor());
     if (state.preview.issues?.length || state.importResult?.issues?.length) {
       const problems = card("Validation diagnostics", "Every import error and warning stays visible for correction.");
       problems.append(issuesList(state.importResult ? state.importResult.issues : state.preview.issues));
@@ -952,7 +1335,7 @@ export function createApp(root, api = createGateway()) {
       const body2 = element("tbody");
       state.preview.sample_rows.forEach(entry => {
         const r = element("tr");
-        state.preview.headers.forEach(h => r.append(element("td", "", entry[h])));
+        state.preview.headers.forEach(h => r.append(element("td", "", ownSample(entry,h))));
         body2.append(r);
       });
       table2.append(body2); wrap.append(table2); sample.append(wrap); area.append(sample);
@@ -960,6 +1343,7 @@ export function createApp(root, api = createGateway()) {
     if (state.importResult && !state.importResult.issues.some(i => i.severity === "error")) {
       area.append(append(card("Import complete"), element("p", "counter", state.guests.length + " guests are ready for optimization.")));
     }
+    if (!state.guests.length) area.append(renderGuestEditor());
     return area;
   }
 
@@ -977,115 +1361,164 @@ export function createApp(root, api = createGateway()) {
   async function validateLayout() {
     if (!state.layout.floors.length) throw Error("Add or import at least one floor.");
     if (configuredTables().length !== state.tables.length) throw Error("Set every table's chair capacity before validating.");
+    syncFloorMetadata(state.zones, state.layout);
     const request = {
       files: [{ filename: "edited-layout.json", content_base64: encodeText(JSON.stringify(state.layout)) }],
       zones: state.zones, tables: state.tables.map(t => ({ ...t, capacity: Number(t.capacity) }))
     };
     const validated = await api.post("/v1/layouts/import", request);
     state.layout = validated;
+    syncFloorMetadata(state.zones, state.layout);
+    state.validatedFloors = Object.fromEntries(state.layout.floors.map(floor => [floor.zone_id,true]));
     invalidate();
     announce("Venue layout validated by the API. Positions and shapes are ready for printing.");
   }
   async function loadLayoutFiles(files) {
     const encoded = [];
     for (const file of files) encoded.push({ filename: file.name, content_base64: await encodeFile(file) });
-    const imported = await api.post("/v1/layouts/import", { files: encoded });
-    state.layout = imported;
-    state.editingRoomOutline = false; state.roomDraft = null; state.markerDraft = null;
+    syncFloorMetadata(state.zones, state.layout);
+    // Geometry-only import carries the current canonical zone metadata as
+    // a fallback. The API distinguishes omitted from explicit empty tags.
+    const imported = await api.post("/v1/layouts/import", { files: encoded, zones: state.zones });
+    const zones = deepCopy(state.zones), tables = deepCopy(state.tables);
     for (const floor of imported.floors) {
-      if (!state.zones.some(z => z.id === floor.zone_id))
-        state.zones.push({ id: floor.zone_id, name: floor.zone_id });
+      if (!zones.some(z => z.id === floor.zone_id))
+        zones.push({ id: floor.zone_id, name: floor.zone_id, properties: [] });
       for (const drawing of floor.tables) {
-        const old = state.tables.find(t => t.id === drawing.table_id);
+        const old = tables.find(t => t.id === drawing.table_id);
         if (old && old.zone_id !== floor.zone_id)
           throw Error("Table " + drawing.table_id + " is assigned to a different floor.");
-        if (!old) state.tables.push({
+        if (!old) tables.push({
           id: drawing.table_id, zone_id: floor.zone_id, capacity: null,
           properties: [], small_group_priority: false
         });
       }
     }
-    syncDrawingMetadata(state.tables, state.layout, "drawing");
+    syncDrawingMetadata(tables, imported, "drawing");
+    syncFloorMetadata(zones, imported, "drawing");
+    state.zones = zones;
+    state.tables = tables;
+    state.layout = imported;
+    state.editingRoomOutline = false; state.roomDraft = null; state.markerDraft = null;
+    state.validatedFloors = {};
     state.focusedFloor = imported.floors[0].zone_id;
     invalidate();
     announce("Layout imported. Set chair capacities and validate the venue before solving.");
   }
 
-  function propertyControl(label, selected, id) {
-    const block = element("fieldset", "property-picker");
+  function propertyControl(label, selected, id, scope = "table") {
+    const block = element("fieldset", scope === "floor"
+      ? "attribute-picker floor-property-picker" : "attribute-picker property-picker");
     block.append(element("legend", "", label));
     const hidden = document.createElement("input");
-    hidden.type="hidden"; hidden.id=id; hidden.value=selected.join(", ");
+    hidden.type = "hidden"; hidden.id = id;
     const list = element("div", "property-options");
-    const byKey = new Map();
-    for (const tag of [...selected, ...tablePropertyVocabulary(state.tables)]) {
-      const key = tag.toLocaleLowerCase();
-      if (!byKey.has(key)) byKey.set(key, tag);
-    }
-    const known = [...byKey.values()];
-    // Present the ordinary configurable tag even in a new empty venue.
-    // Preserve the spelling from older templates; properties are case-insensitive.
-    const accessible = known.find(tag => tag.toLocaleLowerCase() === "accessible") || "accessible";
-    const choices = [accessible, ...known.filter(tag => tag !== accessible).sort()];
-    const valueSet = new Set(selected);
-    const changed = () => {
-      hidden.value=[...valueSet].join(", ");
-      hidden.dispatchEvent(new window.Event("change", {bubbles:true}));
+    const selectedNames = new Map(normalizeTags(selected).map(tag => [propertyKey(tag), tag]));
+    const known = new Map();
+    const addKnown = tag => {
+      if (typeof tag !== "string" || !tag.trim()) return;
+      const key = propertyKey(tag);
+      if (!known.has(key)) known.set(key, tag.trim());
     };
-    for (const property of choices) {
+    // Preserve the selected spelling and existing venue checkboxes. All
+    // imported string values also participate through the shared suggestions.
+    for (const tag of [...selected, ...state.tables.flatMap(table => table.properties || []),
+      ...state.zones.flatMap(zone => zone.properties || [])]) addKnown(tag);
+    if (!known.has("accessible")) known.set("accessible", "accessible");
+    const venueChoices = [...known.values()].filter(tag => propertyKey(tag) !== "accessible").sort();
+    const choices = new Map();
+    const changed = () => {
+      hidden.value = JSON.stringify([...selectedNames.values()]);
+      hidden.dispatchEvent(new window.Event("change", { bubbles: true }));
+    };
+    const addChoice = property => {
+      const key = propertyKey(property);
+      if (choices.has(key)) return;
       const tag = element("label", "check-inline");
-      const check=document.createElement("input");check.type="checkbox";
-      check.checked=valueSet.has(property);
-      check.addEventListener("change",()=>{
-        if(check.checked)valueSet.add(property);else valueSet.delete(property);
+      const check = document.createElement("input"); check.type = "checkbox";
+      check.checked = selectedNames.has(key);
+      check.dataset.attributeKey = key;
+      if (key === "accessible") check.id = id + "-accessible";
+      check.addEventListener("change", event => {
+        // Only the canonical hidden-value change submits an existing table
+        // editor; the checkbox's own bubbling change must not submit twice.
+        event.stopPropagation();
+        if (check.checked) selectedNames.set(key, property);
+        else selectedNames.delete(key);
         changed();
       });
-      if (property === accessible) check.id = id + "-accessible";
-      tag.append(check,element("span","",property === accessible ? "Accessible" : property));list.append(tag);
-    }
-    const newTag=document.createElement("input");
-    newTag.type="text";newTag.placeholder="New table property";
-    newTag.setAttribute("aria-label","New table property");
-    const add=action("+",()=>{
-      const next=newTag.value.trim();
-      if (!next || next.includes(",")) {
-        newTag.setCustomValidity("Enter one table property without commas.");
-        newTag.reportValidity();
+      choices.set(key, check);
+      tag.append(check, element("span", "", propertyLabel(property))); list.append(tag);
+    };
+    addChoice(known.get("accessible"));
+    for (const property of venueChoices) addChoice(property);
+    for (const tag of attributeVocabulary(state)) addKnown(tag);
+    hidden.value = JSON.stringify([...selectedNames.values()]);
+    const newTag = document.createElement("input");
+    newTag.type = "text"; newTag.id = id + "-tag"; newTag.placeholder = "Choose or type attributes";
+    const suggestions = attachAttributeSuggestions(newTag, id + "-suggestions",
+      [...known.values()].sort((a,b) => a.localeCompare(b)));
+    // Preserve existing table labels for established automation/accessibility.
+    const itemLabel = scope === "floor" ? "floor attribute" : "table property";
+    newTag.setAttribute("aria-label", "New " + itemLabel);
+    newTag.title = "Choose an existing attribute or type new ones separated by commas";
+    const feedback = element("span", "property-feedback");
+    feedback.setAttribute("role", "status"); feedback.hidden = true;
+    const add = action("+", () => {
+      const tags = typedProperties(newTag.value, [...known.values()]);
+      if (!tags.length) {
+        feedback.textContent = "Choose or type an attribute first."; feedback.hidden = false;
+        newTag.focus();
         return;
       }
-      const existing = choices.find(value => value.toLocaleLowerCase() === next.toLocaleLowerCase());
-      if (existing) {
-        const check = list.querySelectorAll("input")[choices.indexOf(existing)];
-        if (!check.checked) { check.checked = true; check.dispatchEvent(new window.Event("change")); }
-      } else {
-        valueSet.add(next);
-        choices.push(next);
-        const option=element("label","check-inline");
-        const check=document.createElement("input");check.type="checkbox";check.checked=true;
-        check.addEventListener("change",()=>{if(check.checked)valueSet.add(next);else valueSet.delete(next);changed();});
-        option.append(check,element("span","",next));list.append(option);
-        changed();
+      let added = false;
+      for (const property of tags) {
+        const key = propertyKey(property);
+        if (selectedNames.has(key)) continue;
+        if (!known.has(key)) {
+          addKnown(property);
+          const option = element("option"); option.value = property; suggestions.append(option);
+        }
+        selectedNames.set(key, property);
+        addChoice(property);
+        choices.get(key).checked = true;
+        added = true;
       }
-      newTag.value="";
-    },"quiet small icon-button");
-    add.title="Add table property";add.setAttribute("aria-label",add.title);
-    newTag.addEventListener("input", () => newTag.setCustomValidity(""));
-    newTag.addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();add.click();}});
-    block.append(hidden,list,row(newTag,add));
+      newTag.value = "";
+      if (!added) {
+        feedback.textContent = "Already selected."; feedback.hidden = false;
+        return;
+      }
+      feedback.hidden = true;
+      changed();
+    }, "quiet small icon-button", id + "-add");
+    add.title = "Add " + itemLabel; add.setAttribute("aria-label", add.title);
+    newTag.addEventListener("input", () => {
+      feedback.hidden = true;
+    });
+    // Typing a draft is not yet a save, nor may blur lose it before clicking +.
+    newTag.addEventListener("change", event => event.stopPropagation());
+    newTag.addEventListener("keydown", event => {
+      if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); add.click(); }
+    });
+    const entry = row(newTag, add);
+    entry.classList.add("attribute-entry");
+    block.append(hidden, list, entry, suggestions, feedback);
     return block;
   }
 
-  function validateVenueCandidate(layout, tables = state.tables) {
+  function validateVenueCandidate(layout, tables = state.tables, zones = state.zones) {
     // When importing a drawing, chair counts may still be unconfigured.
     // Validate geometry without table metadata until all counts are known.
     const complete = tables.every(t => Number.isInteger(Number(t.capacity)) && Number(t.capacity) > 0);
     return api.post("/v1/layouts/import", {
       files: [{filename: "layout.json", content_base64: encodeText(JSON.stringify(layout))}],
-      ...(complete ? {zones: state.zones, tables} : {})
+      zones, ...(complete ? {tables} : {})
     });
   }
 
   function renderMap() {
+    syncFloorMetadata(state.zones, state.layout);
     const area = element("div");
     const templatesCard = card("Venue templates");
     templatesCard.classList.add("form-measure");
@@ -1207,6 +1640,7 @@ export function createApp(root, api = createGateway()) {
     intro.append(row(
       action("✓ Validate layout", () => attempt(validateLayout), "primary small", "validate-layout"),
       action("↓ Export layout", () => attempt(async () => {
+        syncFloorMetadata(state.zones, state.layout);
         const validated = await api.post("/v1/layouts/import", {
           files: [{ filename: "layout.json", content_base64: encodeText(JSON.stringify(state.layout)) }]
         });
@@ -1247,6 +1681,13 @@ export function createApp(root, api = createGateway()) {
       inputs[key] = input;
       addFloor.append(append(element("label"), element("span", "", label), input));
     });
+    const newFloorAttributes = propertyControl("Floor attributes", [], "new-floor-properties", "floor");
+    const floorTagInput = newFloorAttributes.querySelector('input[type=text]');
+    floorTagInput.setAttribute("aria-errormessage", floorError.id);
+    floorTagInput.addEventListener("input", () => {
+      floorError.hidden = true; floorTagInput.removeAttribute("aria-invalid");
+    });
+    addFloor.append(newFloorAttributes);
     const submit = element("button", "primary small", "＋ Create floor");
     submit.title = "Create floor"; submit.setAttribute("aria-label", "Create floor");
     submit.type = "submit"; submit.id = "add-floor";
@@ -1264,16 +1705,21 @@ export function createApp(root, api = createGateway()) {
       const width = safeNumber(inputs.width.value), height = safeNumber(inputs.height.value);
       if (!(width >= 1 && width <= 10000)) return fail(inputs.width, "Enter a canvas width from 1 to 10,000 map units.");
       if (!(height >= 1 && height <= 10000)) return fail(inputs.height, "Enter a canvas height from 1 to 10,000 map units.");
+      let properties;
+      try { properties = pickerValues(addFloor, "new-floor-properties", true); }
+      catch (error) { return fail(floorTagInput, error.message); }
       let sequence = state.zones.length + 1;
       while (state.zones.some(zone => zone.id === "floor-" + sequence)) sequence++;
       const id = "floor-" + sequence;
-      state.zones.push({ id, name });
-      state.layout.floors.push({ zone_id: id, width, height, tables: [] });
+      state.zones.push({ id, name, properties: [...properties] });
+      state.layout.floors.push({ zone_id: id, width, height, tables: [], properties: [...properties] });
       state.focusedFloor = id;
       state.editingRoomOutline=false; state.roomDraft=null; state.markerDraft=null;
       invalidate(); announce("Added floor: " + name + ".");
     });
-    floorForm.append(floorHelp, addFloor, floorError); area.append(floorForm);
+    floorForm.append(floorHelp,
+      element("p", "muted attribute-hint", "Attributes affect seating only through rules you enable."),
+      addFloor, floorError); area.append(floorForm);
 
     if (!state.layout.floors.length) {
       area.append(element("div", "empty", "No floors yet. Create one or import structured layout files."));
@@ -1282,7 +1728,8 @@ export function createApp(root, api = createGateway()) {
     if (!currentFloor()) state.focusedFloor = state.layout.floors[0].zone_id;
     const layout = currentFloor();
     const panel = card("Tables on " + (state.zones.find(z => z.id === layout.zone_id)?.name || layout.zone_id));
-    panel.append(selectField("Floor", state.layout.floors.map(f => [f.zone_id,
+    const floorContext = element("div", "floor-context");
+    floorContext.append(selectField("Floor", state.layout.floors.map(f => [f.zone_id,
       state.zones.find(z => z.id === f.zone_id)?.name || f.zone_id]),
       state.focusedFloor, value => {
         state.focusedFloor = value;
@@ -1291,6 +1738,66 @@ export function createApp(root, api = createGateway()) {
         state.markerDraft = null;
         render();
       }, { id: "floor-select" }));
+    const floorZone = state.zones.find(zone => zone.id === layout.zone_id);
+    if (floorZone) {
+      const attributes = propertyControl("Floor attributes", floorZone.properties || [], "floor-properties", "floor");
+      const hidden = attributes.querySelector("#floor-properties");
+      const indicator = element("span", "save-state",
+        state.validatedFloors[floorZone.id] ? "✓ Attributes validated" : "✓ Saved locally");
+      indicator.id = "floor-properties-status";
+      indicator.setAttribute("role", "status");
+      const retry = action("Retry save", () => void saveAttributes(), "secondary small", "retry-floor-properties");
+      retry.hidden = true;
+      const saveAttributes = async () => {
+        const submitted = beginVenueEdit(floorZone);
+        const focus = attributeFocus("floor-properties");
+        const rejected = message => {
+          if (!isCurrentVenueEdit(floorZone, submitted)) return;
+          indicator.textContent = "Not saved — " + message;
+          indicator.classList.add("unsaved");
+          retry.hidden = false;
+        };
+        let properties;
+        try { properties = propertySelection(hidden.value); }
+        catch (error) { return rejected(error.message); }
+        const candidateZones = state.zones.map(zone => zone.id === floorZone.id
+          ? {...zone, properties:[...properties]} : zone);
+        const candidateLayout = {floors:state.layout.floors.map(floor => floor.zone_id === layout.zone_id
+          ? {...floor, properties:[...properties]} : floor)};
+        indicator.textContent = "Validating changes…";
+        indicator.classList.add("unsaved");
+        retry.hidden = true;
+        let validated;
+        try {
+          const reply = await validateVenueCandidate(candidateLayout, state.tables, candidateZones);
+          validated = reply?.floors?.find(floor => floor.zone_id === floorZone.id)?.properties;
+          if (!Array.isArray(validated) || JSON.stringify(validated) !== JSON.stringify(properties))
+            throw Error("The server returned different floor attributes.");
+        } catch (error) { return rejected(friendlyApiError(error)); }
+        if (!isCurrentVenueEdit(floorZone, submitted) || !state.zones.includes(floorZone) || !state.layout.floors.includes(layout)) return;
+        const keepFocus = focus && attributes.contains(document.activeElement);
+        const pending = propertyDraft("floor-properties");
+        floorZone.properties = [...validated];
+        layout.properties = [...validated];
+        state.validatedFloors[floorZone.id] = true;
+        invalidate();
+        announce("Saved floor attributes for " + (floorZone.name || floorZone.id) + ".");
+        restorePropertyDraft("floor-properties", pending);
+        if (keepFocus) restoreAttributeFocus(focus);
+      };
+      hidden.addEventListener("change", () => void saveAttributes());
+      attributes.querySelector('input[type=text]').addEventListener("input", event => {
+        if (!retry.hidden || indicator.textContent === "Validating changes…") return;
+        indicator.textContent = event.target.value.trim() ? "Not added yet — choose + or Enter." :
+          (state.validatedFloors[floorZone.id] ? "✓ Attributes validated" : "✓ Saved locally");
+      });
+      const status = row(indicator,retry);
+      status.classList.add("attribute-status");
+      attributes.append(status);
+      floorContext.append(attributes);
+    }
+    panel.append(floorContext,
+      element("p", "muted attribute-hint", "Floor and table attributes affect seating only through rules you enable."));
 
     const mobileTabs = element("div", "venue-mobile-tabs segmented");
     mobileTabs.setAttribute("role", "group");
@@ -1430,8 +1937,8 @@ export function createApp(root, api = createGateway()) {
       const capacity = Number(tableForm.querySelector("#new-table-capacity").value);
       const shape = tableForm.querySelector("#new-table-shape").value;
       let properties;
-      try { properties = parseTableProperties(tableForm.querySelector("#new-table-properties").value); }
-      catch (error) { return announce(error.message, true); }
+      try { properties = pickerValues(tableForm, "new-table-properties", true); }
+      catch (error) { return propertyDraftError("new-table-properties", error.message); }
       if (!id || state.tables.some(t => t.id === id)) return announce("Each table requires a unique ID.", true);
       if (!Number.isInteger(capacity) || capacity < 1) return announce("Chair capacity must be a positive integer.", true);
       const width = Math.min(160, layout.width * 0.42, shape === "circle" ? layout.height * 0.42 : Infinity);
@@ -1548,6 +2055,14 @@ export function createApp(root, api = createGateway()) {
       editor.append(row(save, indicator, remove));
       editor.addEventListener("submit", async event => {
         event.preventDefault();
+        if (!table) {
+          indicator.textContent = "Not saved — Table metadata is missing.";
+          indicator.classList.add("unsaved");
+          return;
+        }
+        const submitted = beginVenueEdit(table);
+        const propertyId = "table-" + drawing.table_id + "-properties";
+        const inputFocus = attributeFocus(propertyId);
         const next = {};
         for (const [key] of definitions) {
           const val = editor.querySelector('[id="table-' + drawing.table_id + "-" + key + '"]').value;
@@ -1563,8 +2078,7 @@ export function createApp(root, api = createGateway()) {
           return invalid("Chair capacity must be a positive integer.");
         let properties;
         try {
-          properties = parseTableProperties(editor.querySelector(
-            '[id="table-' + drawing.table_id + '-properties"]').value);
+          properties = pickerValues(editor, "table-" + drawing.table_id + "-properties");
         } catch (error) { return invalid(error.message); }
         const shape = editor.querySelector('[id="table-' + drawing.table_id + '-shape"]').value;
         const {capacity: _tableCapacity, ...drawingFields}=next;
@@ -1591,13 +2105,18 @@ export function createApp(root, api = createGateway()) {
         try {
           await validateVenueCandidate(candidate, candidateTables);
         } catch (error) {
+          if (!isCurrentVenueEdit(table, submitted)) return;
           indicator.textContent="Not saved — "+friendlyApiError(error);
           indicator.classList.add("unsaved");
           return; // Retain the draft fields so the operator can correct them.
         }
+        if (!isCurrentVenueEdit(table, submitted) || !state.tables.includes(table) ||
+          !state.layout.floors.some(floor => floor.tables.includes(drawing))) return;
+        const keepFocus = inputFocus && editor.contains(document.activeElement);
+        const pending = propertyDraft(propertyId);
         Object.assign(table,proposedTable);
         Object.assign(drawing,proposedDrawing);
-          syncDrawingMetadata(state.tables, state.layout);
+        syncDrawingMetadata(state.tables, state.layout);
         if (awaitingCapacities) {
           delete state.validatedTables[drawing.table_id];
           invalidate();announce("Geometry validated and saved locally. Finish chair counts for all tables, then validate layout.");
@@ -1605,6 +2124,8 @@ export function createApp(root, api = createGateway()) {
           state.validatedTables[drawing.table_id]=true;
           invalidate();announce("Saved and validated table " + drawing.table_id + ".");
         }
+        restorePropertyDraft(propertyId, pending);
+        if (keepFocus) restoreAttributeFocus(inputFocus);
       });
       const compact = element("details", "table-row-details");
       compact.dataset.tableName = [drawing.table_id, table?.name || ""].join(" ");
@@ -1615,7 +2136,7 @@ export function createApp(root, api = createGateway()) {
         element("strong", "", table?.name || drawing.table_id),
         element("span", "muted", drawing.table_id + " · " +
           (table?.capacity ?? "Set chairs") + " chairs · " + drawing.shape +
-          ((table?.properties || []).some(property => property.toLocaleLowerCase() === "accessible") ? " · Accessible" : ""))
+          ((table?.properties || []).length ? " · " + table.properties.map(propertyLabel).join(", ") : ""))
       );
       compact.append(heading, editor);
       heading.addEventListener("click", () => {
@@ -2163,6 +2684,11 @@ export function createApp(root, api = createGateway()) {
       return area;
     }
     const plan = state.plan;
+    const rulesById=new Map((state.rules || []).map(rule=>[rule.id,rule]));
+    const breakdownScale=planScoreScale(plan.score_breakdown);
+    const assignmentScoreScale=scoreScale((plan.assignments || []).map(a=>a.points));
+    const reasonScale=scoreScale((plan.assignments || []).flatMap(a=>(a.reasons || []).map(r=>r.points)));
+    const conditionRow=(ruleId,tag="li",css="")=>styleRuleRow(element(tag,css),rulesById.get(ruleId));
     function renderListPreview() {
       const content = element("div");
       if (state.viewError) content.append(element("p", "problem", state.viewError));
@@ -2252,7 +2778,8 @@ export function createApp(root, api = createGateway()) {
           "secondary small", "confirm-unseat")));
       return panel;
     }
-    const status = card("Solution · " + plan.status.toUpperCase(), "Score: " + (plan.total_score ?? "—") +
+    const status = card("Solution · " + plan.status.toUpperCase(), "Score: " +
+      (Number.isFinite(plan.total_score)?formatSignedPoints(plan.total_score):"—") +
       " · Solver: " + Number(plan.solve_seconds || 0).toFixed(2) + " s");
     if (state.restoredAfterFailure) status.append(element("p", "problem warning",
       "Showing the last successful plan; the latest solve failed and current inputs may differ."));
@@ -2260,20 +2787,22 @@ export function createApp(root, api = createGateway()) {
       // Score entries are plan-wide: do not misattribute them to individual assignments.
       const breakdown = element("section", "score-breakdown");
       breakdown.setAttribute("aria-label", "Plan score breakdown");
-      breakdown.append(element("h3", "", "Score breakdown"));
+      breakdown.append(element("h3", "", "Score breakdown"),renderScoreLegend());
       const entries = element("ul");
       for (const entry of plan.score_breakdown) {
-        const name = ruleLabel(state.rules.find(rule => rule.id === entry.rule_id));
-        const points = Number(entry.points || 0);
-        const formatPoints = value => (value > 0 ? "+" : "") + value +
-          (Math.abs(value) === 1 ? " point" : " points");
-        const row = element("li", "", name + ": " + formatPoints(points));
+        const name=ruleLabel(rulesById.get(entry.rule_id),entry.rule_id);
+        const row=conditionRow(entry.rule_id);
+        row.append(element("span","rule-visual-label",name+": "),
+          renderScoreBadge(entry.points,{maxMagnitude:breakdownScale}));
         const terms = Object.entries(entry.terms || {});
         if (terms.length) {
           const details = element("ul");
-          for (const [metric, contribution] of terms)
-            details.append(element("li", "", (SPLIT_TERM_LABELS[metric] || metric) + ": " +
-              formatPoints(contribution)));
+          for (const [metric, contribution] of terms) {
+            const item=element("li","rule-visual-row");
+            item.append(element("span","rule-visual-label",(SPLIT_TERM_LABELS[metric] || metric)+": "),
+              renderScoreBadge(contribution,{maxMagnitude:breakdownScale}));
+            details.append(item);
+          }
           row.append(details);
         }
         entries.append(row);
@@ -2297,6 +2826,8 @@ export function createApp(root, api = createGateway()) {
           const match = state.rules.find(rule => explanation.includes(rule.id) ||
             (rule.name && explanation.includes(rule.name)));
           if (match) {
+            styleRuleRow(line,match);
+            if(match.mode==="hard") line.append(element("span","rule-requirement","Required"));
             const fix = action("Edit rule",()=>{
               state.screen="rules";state.expandedRuleId=match.id;render();
             },"secondary small");
@@ -2458,22 +2989,34 @@ export function createApp(root, api = createGateway()) {
       }));
     }
     area.append(views);
-    const ruleDisplay = id => ruleLabel(state.rules.find(rule => rule.id === id), id);
+    const ruleDisplay = id => ruleLabel(rulesById.get(id), id);
     if ((plan.pattern_matches || []).length) {
       const matches = card("Table patterns");
-      (plan.pattern_matches || []).forEach(match => {
-        matches.append(element("p", "reason", ruleDisplay(match.rule_id) + ": " + match.description +
-          " (" + (match.points > 0 ? "+" : "") + match.points +
-          (Math.abs(Number(match.points)) === 1 ? " point)" : " points)")));
-      });
+      matches.append(renderScoreLegend());
+      const scale=scoreScale(plan.pattern_matches.map(match=>match.points));
+      for (const match of plan.pattern_matches) {
+        const line=conditionRow(match.rule_id,"p","reason");
+        line.append(element("span","rule-visual-label",ruleDisplay(match.rule_id)+": "+match.description+" "),
+          renderScoreBadge(match.points,{maxMagnitude:scale}));
+        matches.append(line);
+      }
       area.append(matches);
     }
     const compromises = card("Compromises and empty chairs");
     if (!plan.compromises?.length) compromises.append(element("p", "muted", "No reported soft compromises."));
-    else compromises.append(issuesList(plan.compromises.map(c => ({
-      row: null, column: ruleDisplay(c.rule_id), severity: "warning",
-      message: c.description + " (lost " + c.lost_points + (c.lost_points === 1 ? " point)" : " points)")
-    }))));
+    else {
+      compromises.append(element("p","muted","Recorded losses compared with the rule’s potential; not a second deduction."),renderScoreLegend());
+      const losses=element("div","stack");
+      const scale=scoreScale(plan.compromises.map(c=>c.lost_points));
+      for(const c of plan.compromises) {
+        const item=conditionRow(c.rule_id,"div","problem warning");
+        const description=c.description==="Penalty from "+c.rule_id?"Recorded preference penalty.":explainRuleRefs(c.description);
+        item.append(element("span","rule-visual-label",ruleDisplay(c.rule_id)+": "+description+" "),
+          renderScoreBadge(Number.isFinite(c.lost_points)&&c.lost_points>=0?-c.lost_points:undefined,{maxMagnitude:scale}));
+        losses.append(item);
+      }
+      compromises.append(losses);
+    }
     const tableWrap = element("div", "table-scroll");
     const table = document.createElement("table");
     const head = element("tr");
@@ -2487,6 +3030,9 @@ export function createApp(root, api = createGateway()) {
     });
     table.append(body); tableWrap.append(table); compromises.append(tableWrap); area.append(compromises);
     const reasons = card("Reasons by assignment");
+    if (assignmentScoreScale || reasonScale) {
+      reasons.append(element("p","muted","Assignment totals and individual reason values have their own scales; plan-wide scores are not assigned to people."),renderScoreLegend());
+    }
     const list = element("div", "reasons");
     const partyTotals = new Map();
     (plan.assignments || []).forEach(a =>
@@ -2498,15 +3044,21 @@ export function createApp(root, api = createGateway()) {
       const sizeLabel = total > a.guest_ids.length
         ? a.guest_ids.length + "/" + total
         : String(a.guest_ids.length);
-      part.append(element("h4", "", partyName(a) + " — " + sizeLabel + " → " + a.table_id),
-        element("p", "muted", (people.length ? people.join(", ") + " · " : "") +
-          (!Number(a.points || 0) && plan.score_breakdown?.length
-            ? "No assignment-specific score — see plan breakdown"
-            : Number(a.points || 0).toFixed(2) +
-              (Math.abs(Number(a.points || 0)) === 1 ? " point" : " points"))));
+      part.append(element("h4", "", partyName(a) + " — " + sizeLabel + " → " + a.table_id));
+      const summary=element("p","muted",(people.length?people.join(", ")+" · ":""));
+      if (!Number(a.points || 0) && plan.score_breakdown?.length)
+        summary.append(element("span","","No assignment-specific score — see plan breakdown"));
+      else if (Number.isFinite(a.points)) summary.append(renderScoreBadge(a.points,{maxMagnitude:assignmentScoreScale}));
+      else summary.append(element("span","","No assignment-specific score recorded"));
+      part.append(summary);
       const ul = document.createElement("ul");
-      (a.reasons || []).forEach(r => ul.append(element("li", "",
-        r.description + (Number(r.points) ? " (" + Number(r.points).toFixed(2) + " pts)" : ""))));
+      for (const r of a.reasons || []) {
+        const rule=rulesById.get(r.rule_id), item=conditionRow(r.rule_id);
+        item.append(element("span","rule-visual-label",r.description+" "));
+        if (Number.isFinite(r.points)&&r.points!==0) item.append(renderScoreBadge(r.points,{maxMagnitude:reasonScale}));
+        else if (rule?.mode==="hard") item.append(element("span","rule-requirement","Required"));
+        ul.append(item);
+      }
       part.append(ul); list.append(part);
     });
     reasons.append(list); area.append(reasons);

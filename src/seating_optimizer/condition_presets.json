@@ -1,0 +1,601 @@
+{
+  "schemaVersion": 1,
+  "presets": [
+    {
+      "id": "named-parties-together",
+      "label": "Keep two selected parties together",
+      "description": "Choose both parties; the existing together relationship applies.",
+      "rule": {
+        "engine": "inter",
+        "mechanism": "pair_relation",
+        "enabled": false,
+        "mode": "hard",
+        "polarity": null,
+        "weight": null,
+        "targets": [
+          "",
+          ""
+        ],
+        "relation": "together",
+        "description": "Choose both parties; the existing together relationship applies.",
+        "color": "auto",
+        "icon": "auto"
+      }
+    },
+    {
+      "id": "named-parties-apart",
+      "label": "Keep two selected parties apart",
+      "description": "Choose both parties; require separate tables.",
+      "rule": {
+        "engine": "inter",
+        "mechanism": "pair_relation",
+        "enabled": false,
+        "mode": "hard",
+        "polarity": null,
+        "weight": null,
+        "targets": [
+          "",
+          ""
+        ],
+        "relation": "apart",
+        "description": "Choose both parties; require separate tables.",
+        "color": "auto",
+        "icon": "auto"
+      }
+    },
+    {
+      "id": "required-table-match",
+      "label": "Require a table attribute",
+      "description": "Match people or families by their own attribute, then require a selected table attribute.",
+      "rule": {
+        "engine": "venue",
+        "mechanism": "property_need",
+        "enabled": false,
+        "mode": "hard",
+        "polarity": null,
+        "weight": null,
+        "criterion": {
+          "subject": "guest",
+          "field": "",
+          "op": "==",
+          "value": null
+        },
+        "property": "",
+        "property_scope": "table",
+        "property_match": "present",
+        "description": "Match people or families by their own attribute, then require a selected table attribute.",
+        "color": "auto",
+        "icon": "auto"
+      }
+    },
+    {
+      "id": "required-floor-match",
+      "label": "Require a floor attribute",
+      "description": "Match people or families by their own attribute, then require a selected floor attribute.",
+      "rule": {
+        "engine": "venue",
+        "mechanism": "property_need",
+        "enabled": false,
+        "mode": "hard",
+        "polarity": null,
+        "weight": null,
+        "criterion": {
+          "subject": "family",
+          "field": "",
+          "op": "==",
+          "value": null
+        },
+        "property": "",
+        "property_scope": "floor",
+        "property_match": "present",
+        "description": "Match people or families by their own attribute, then require a selected floor attribute.",
+        "color": "auto",
+        "icon": "auto"
+      }
+    },
+    {
+      "id": "required-table-conflict",
+      "label": "Avoid a conflicting table attribute (required)",
+      "description": "For matching people or families, the selected table attribute must be absent.",
+      "rule": {
+        "engine": "venue",
+        "mechanism": "property_need",
+        "enabled": false,
+        "mode": "hard",
+        "polarity": null,
+        "weight": null,
+        "criterion": {
+          "subject": "family",
+          "field": "",
+          "op": "==",
+          "value": null
+        },
+        "property": "",
+        "property_scope": "table",
+        "property_match": "absent",
+        "description": "For matching people or families, the selected table attribute must be absent.",
+        "color": "auto",
+        "icon": "auto"
+      }
+    },
+    {
+      "id": "required-floor-conflict",
+      "label": "Avoid a conflicting floor attribute (required)",
+      "description": "For matching people or families, the selected floor attribute must be absent.",
+      "rule": {
+        "engine": "venue",
+        "mechanism": "property_need",
+        "enabled": false,
+        "mode": "hard",
+        "polarity": null,
+        "weight": null,
+        "criterion": {
+          "subject": "family",
+          "field": "",
+          "op": "==",
+          "value": null
+        },
+        "property": "",
+        "property_scope": "floor",
+        "property_match": "absent",
+        "description": "For matching people or families, the selected floor attribute must be absent.",
+        "color": "auto",
+        "icon": "auto"
+      }
+    },
+    {
+      "id": "preferred-place-match",
+      "label": "Prefer a matching place attribute",
+      "description": "Choose a floor or table attribute. Count missed preference points per affected guest.",
+      "rule": {
+        "engine": "venue",
+        "mechanism": "property_need",
+        "enabled": false,
+        "mode": "soft",
+        "polarity": "penalty",
+        "weight": 5,
+        "criterion": {
+          "subject": "guest",
+          "field": "",
+          "op": "==",
+          "value": null
+        },
+        "property": "",
+        "property_scope": "table",
+        "property_match": "present",
+        "description": "Choose a floor or table attribute. Count missed preference points per affected guest.",
+        "color": "auto",
+        "icon": "auto"
+      }
+    },
+    {
+      "id": "preferred-place-conflict",
+      "label": "Prefer to avoid a conflicting place attribute",
+      "description": "Choose a floor or table attribute. Count missed preference points if it is present.",
+      "rule": {
+        "engine": "venue",
+        "mechanism": "property_need",
+        "enabled": false,
+        "mode": "soft",
+        "polarity": "penalty",
+        "weight": 5,
+        "criterion": {
+          "subject": "guest",
+          "field": "",
+          "op": "==",
+          "value": null
+        },
+        "property": "",
+        "property_scope": "table",
+        "property_match": "absent",
+        "description": "Choose a floor or table attribute. Count missed preference points if it is present.",
+        "color": "auto",
+        "icon": "auto"
+      }
+    },
+    {
+      "id": "allowed-floors-by-criterion",
+      "label": "Require selected floors for matching people",
+      "description": "Choose the guest/family condition and allowed floors from the actual venue.",
+      "rule": {
+        "engine": "venue",
+        "mechanism": "placement_by_criterion",
+        "enabled": false,
+        "mode": "hard",
+        "polarity": null,
+        "weight": null,
+        "criterion": {
+          "subject": "guest",
+          "field": "",
+          "op": "==",
+          "value": null
+        },
+        "zones": [],
+        "description": "Choose the guest/family condition and allowed floors from the actual venue.",
+        "color": "auto",
+        "icon": "auto"
+      }
+    },
+    {
+      "id": "preferred-floors-by-criterion",
+      "label": "Prefer selected floors for matching people",
+      "description": "Choose a condition and preferred floors. Reward matching placements, not extra tags.",
+      "rule": {
+        "engine": "venue",
+        "mechanism": "placement_by_criterion",
+        "enabled": false,
+        "mode": "soft",
+        "polarity": "reward",
+        "weight": 5,
+        "criterion": {
+          "subject": "guest",
+          "field": "",
+          "op": "==",
+          "value": null
+        },
+        "zones": [],
+        "description": "Choose a condition and preferred floors. Reward matching placements, not extra tags.",
+        "color": "auto",
+        "icon": "auto"
+      }
+    },
+    {
+      "id": "group-matching-guests",
+      "label": "Seat people sharing a selected value together",
+      "description": "Reward a relevant pair at the same table once, even if they share several selected values.",
+      "rule": {
+        "engine": "inter",
+        "mechanism": "criterion_pairs",
+        "enabled": false,
+        "mode": "soft",
+        "polarity": "reward",
+        "weight": 5,
+        "criterion": {
+          "subject": "guest",
+          "field": "",
+          "op": "==",
+          "value": null,
+          "scope": "across"
+        },
+        "description": "Reward a relevant pair at the same table once, even if they share several selected values.",
+        "color": "auto",
+        "icon": "auto"
+      }
+    },
+    {
+      "id": "avoid-conflicting-guests",
+      "label": "Avoid mixing different relevant guest values",
+      "description": "Penalize a conflicting pair only relative to the chosen attribute.",
+      "rule": {
+        "engine": "inter",
+        "mechanism": "criterion_pairs",
+        "enabled": false,
+        "mode": "soft",
+        "polarity": "penalty",
+        "weight": 5,
+        "criterion": {
+          "subject": "guest",
+          "field": "",
+          "op": "==",
+          "value": null,
+          "scope": "across"
+        },
+        "description": "Penalize a conflicting pair only relative to the chosen attribute.",
+        "color": "auto",
+        "icon": "auto"
+      }
+    },
+    {
+      "id": "group-matching-family-members",
+      "label": "Keep matching family members together",
+      "description": "Reward relevant matching pairs within the same family.",
+      "rule": {
+        "engine": "intra",
+        "mechanism": "own_attribute_grouping",
+        "enabled": false,
+        "mode": "soft",
+        "polarity": "reward",
+        "weight": 5,
+        "criterion": {
+          "subject": "guest",
+          "field": "",
+          "op": "==",
+          "value": null,
+          "scope": "within"
+        },
+        "description": "Reward relevant matching pairs within the same family.",
+        "color": "auto",
+        "icon": "auto"
+      }
+    },
+    {
+      "id": "avoid-conflicting-family-members",
+      "label": "Avoid conflicting values within family placements",
+      "description": "Penalize relevant unlike pairs within a family.",
+      "rule": {
+        "engine": "intra",
+        "mechanism": "own_attribute_grouping",
+        "enabled": false,
+        "mode": "soft",
+        "polarity": "penalty",
+        "weight": 5,
+        "criterion": {
+          "subject": "guest",
+          "field": "",
+          "op": "==",
+          "value": null,
+          "scope": "within"
+        },
+        "description": "Penalize relevant unlike pairs within a family.",
+        "color": "auto",
+        "icon": "auto"
+      }
+    },
+    {
+      "id": "fewest-family-portions",
+      "label": "Keep each family in as few portions as possible",
+      "description": "Penalize each additional table portion; never changes structural split permission.",
+      "rule": {
+        "engine": "intra",
+        "mechanism": "split_term",
+        "enabled": false,
+        "mode": "soft",
+        "polarity": "penalty",
+        "weight": 1000000,
+        "description": "Penalize each additional table portion; never changes structural split permission.",
+        "color": "auto",
+        "icon": "auto"
+      }
+    },
+    {
+      "id": "family-split-quality",
+      "label": "Optimize family split quality",
+      "description": "Use the existing independently configurable split-quality terms and priorities.",
+      "rule": {
+        "engine": "intra",
+        "mechanism": "split_quality",
+        "enabled": false,
+        "mode": "soft",
+        "polarity": null,
+        "weight": null,
+        "description": "Use the existing independently configurable split-quality terms and priorities.",
+        "color": "auto",
+        "icon": "auto"
+      }
+    },
+    {
+      "id": "split-portion-privacy",
+      "label": "Avoid other parties in a split family’s portions",
+      "description": "Penalize sharing for split families only; ordinary tables can still mix.",
+      "rule": {
+        "engine": "intra",
+        "mechanism": "split_mixing_term",
+        "enabled": false,
+        "mode": "soft",
+        "polarity": "penalty",
+        "weight": 100,
+        "description": "Penalize sharing for split families only; ordinary tables can still mix.",
+        "color": "auto",
+        "icon": "auto"
+      }
+    },
+    {
+      "id": "avoid-empty-seats",
+      "label": "Avoid empty seats at occupied tables",
+      "description": "Penalize empty chairs only on occupied tables.",
+      "rule": {
+        "engine": "venue",
+        "mechanism": "holes_term",
+        "enabled": false,
+        "mode": "soft",
+        "polarity": "penalty",
+        "weight": 1,
+        "description": "Penalize empty chairs only on occupied tables.",
+        "color": "auto",
+        "icon": "auto"
+      }
+    },
+    {
+      "id": "avoid-alone-on-floor",
+      "label": "Avoid a lone family on a floor",
+      "description": "Choose any deliberate exclusions; charge only if another floor is occupied.",
+      "rule": {
+        "engine": "inter",
+        "mechanism": "companionship",
+        "enabled": false,
+        "mode": "soft",
+        "polarity": "penalty",
+        "weight": 5,
+        "exclusions": [],
+        "description": "Choose any deliberate exclusions; charge only if another floor is occupied.",
+        "color": "auto",
+        "icon": "auto"
+      }
+    },
+    {
+      "id": "rank-party-places",
+      "label": "Rank places for a selected party",
+      "description": "Choose a party and ordered tiers of floor or table sets; stages are not weighted points.",
+      "rule": {
+        "engine": "venue",
+        "mechanism": "tiered_placement",
+        "enabled": false,
+        "mode": "staged",
+        "polarity": null,
+        "weight": null,
+        "target": "",
+        "tiers": [
+          {
+            "zones": [],
+            "tables": []
+          }
+        ],
+        "description": "Choose a party and ordered tiers of floor or table sets; stages are not weighted points.",
+        "color": "auto",
+        "icon": "auto"
+      }
+    },
+    {
+      "id": "mark-smaller-families",
+      "label": "Set seating order by family size",
+      "description": "Choose a size comparison and low-priority grade; never selects who is left unseated.",
+      "rule": {
+        "engine": "stage",
+        "mechanism": "priority_mark",
+        "enabled": false,
+        "mode": "mark",
+        "polarity": null,
+        "weight": null,
+        "selector": "criterion",
+        "grade": 1,
+        "criterion": {
+          "subject": "family",
+          "field": "party_size",
+          "op": "<",
+          "value": null
+        },
+        "description": "Choose a size comparison and low-priority grade; never selects who is left unseated.",
+        "color": "auto",
+        "icon": "auto"
+      }
+    },
+    {
+      "id": "mark-selected-party",
+      "label": "Set seating order for a named party",
+      "description": "Choose a party and grade. Only an operator may confirm an unseated party.",
+      "rule": {
+        "engine": "stage",
+        "mechanism": "priority_mark",
+        "enabled": false,
+        "mode": "mark",
+        "polarity": null,
+        "weight": null,
+        "selector": "direct",
+        "target": "",
+        "grade": 1,
+        "description": "Choose a party and grade. Only an operator may confirm an unseated party.",
+        "color": "auto",
+        "icon": "auto"
+      }
+    },
+    {
+      "id": "reward-family-fit",
+      "label": "Reward a matching family at a place with the selected attribute",
+      "description": "Choose a family condition and place attribute. Reward the family once.",
+      "rule": {
+        "engine": "venue",
+        "mechanism": "property_fit",
+        "enabled": false,
+        "mode": "soft",
+        "polarity": "reward",
+        "weight": 5,
+        "criterion": {
+          "subject": "family",
+          "field": "",
+          "op": "==",
+          "value": null
+        },
+        "property": "",
+        "property_scope": "table",
+        "property_match": "present",
+        "description": "Choose a family condition and place attribute. Reward the family once.",
+        "color": "auto",
+        "icon": "auto"
+      }
+    },
+    {
+      "id": "reward-small-party-fit",
+      "label": "Prefer a small family at a chosen place attribute",
+      "description": "Choose the table/floor attribute; adjust the family-size condition and weight if needed.",
+      "rule": {
+        "engine": "venue",
+        "mechanism": "property_fit",
+        "enabled": false,
+        "mode": "soft",
+        "polarity": "reward",
+        "weight": 1,
+        "criterion": {
+          "subject": "family",
+          "field": "party_size",
+          "op": "<=",
+          "value": 2
+        },
+        "property": "",
+        "property_scope": "table",
+        "property_match": "present",
+        "description": "Choose the table/floor attribute; adjust the family-size condition and weight if needed.",
+        "color": "auto",
+        "icon": "auto"
+      }
+    },
+    {
+      "id": "last-empty-chair-pattern",
+      "label": "Avoid a single party at a table with one empty chair",
+      "description": "A reusable table pattern: both independent occupancy conditions must match.",
+      "rule": {
+        "engine": "inter",
+        "mechanism": "table_pattern",
+        "enabled": false,
+        "mode": "soft",
+        "polarity": "penalty",
+        "weight": 5,
+        "conditions": [
+          {
+            "fact": "groups_at_table",
+            "op": "==",
+            "value": 1
+          },
+          {
+            "fact": "empty_seats",
+            "op": "==",
+            "value": 1
+          }
+        ],
+        "description": "A reusable table pattern: both independent occupancy conditions must match.",
+        "color": "auto",
+        "icon": "auto"
+      }
+    },
+    {
+      "id": "table-count-pattern",
+      "label": "Compose a table occupancy condition",
+      "description": "Combine supported count comparisons with AND; choose the points effect.",
+      "rule": {
+        "engine": "inter",
+        "mechanism": "table_pattern",
+        "enabled": false,
+        "mode": "soft",
+        "polarity": "penalty",
+        "weight": 5,
+        "conditions": [
+          {
+            "fact": "empty_seats",
+            "op": "==",
+            "value": 1
+          }
+        ],
+        "description": "Combine supported count comparisons with AND; choose the points effect.",
+        "color": "auto",
+        "icon": "auto"
+      }
+    },
+    {
+      "id": "lock-party-table",
+      "label": "Lock a selected party to a table",
+      "description": "Choose the actual party and destination table; this is a hard placement constraint.",
+      "rule": {
+        "engine": "venue",
+        "mechanism": "locked_assignment",
+        "enabled": false,
+        "mode": "hard",
+        "polarity": null,
+        "weight": null,
+        "target": "",
+        "table": "",
+        "description": "Choose the actual party and destination table; this is a hard placement constraint.",
+        "color": "auto",
+        "icon": "auto"
+      }
+    }
+  ]
+}

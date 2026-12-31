@@ -15,15 +15,17 @@ from .split_quality import fixed_split_quality, split_terms
 from .generic_rules import (
     Criterion, GenericRule, compare_value, guest_value, match_family,
     match_guest, match_table_pattern, criterion_pairs_for_rule, matches_party, relation_points,
+    rule_property_matches, placement_property_matches,
 )
 
 
 class FixedContext:
     def __init__(self, guests: Sequence[Any], tables: Sequence[Any],
-                 guest_tables: Mapping[str, str], layout=None):
+                 guest_tables: Mapping[str, str], layout=None, *, zones: Sequence[Any] = ()):
         self.guests = guests
         self.tables = tables
         self.layout = layout
+        self.zones = {zone.id: zone for zone in zones}
         self.table_by_id = {t.id: t for t in tables}
         if set(guest_tables) - {g.id for g in guests}:
             raise ValueError("Placement refers to unknown guests")
@@ -62,9 +64,17 @@ class FixedContext:
         return next(iter(matching))
 
     def has_property(self, table: Any, name: str) -> bool:
-        if name == "small_group_priority":
-            return table.small_group_priority
-        return name.casefold() in {v.casefold() for v in table.properties}
+        """Historical table-only convenience method."""
+        return placement_property_matches(table, self.zones, name)
+
+    def satisfies_property(self, table: Any, rule: GenericRule) -> bool:
+        return rule_property_matches(table, self.zones, rule)
+
+
+    def assert_property_metadata(self, rule: GenericRule) -> None:
+        if (rule.mechanism in ("property_need", "property_fit") and rule.property_scope == "floor"
+                and any(table.zone_id not in self.zones for table in self.tables)):
+            raise ValueError("Floor attribute rules require the table's actual floor metadata")
 
 
 def _pair_relation(r: GenericRule, c: FixedContext) -> int:
@@ -149,7 +159,7 @@ def _property_need(r: GenericRule, c: FixedContext) -> int:
     chosen = Criterion.model_validate(r.criterion)
     matched = c.matching(chosen)
     return -r.weight * sum(
-        g.id in matched and not c.has_property(c.table_by_id[c.placement[g.id]], r.property)
+        g.id in matched and not c.satisfies_property(c.table_by_id[c.placement[g.id]], r)
         for g in c.guests if g.id in c.placement
     )
 
@@ -158,7 +168,7 @@ def _property_fit(r: GenericRule, c: FixedContext) -> int:
     chosen = Criterion.model_validate(r.criterion)
     return r.weight * sum(
         matches_party(members, chosen)
-        and any(c.has_property(c.table_by_id[tid], r.property)
+        and any(c.satisfies_property(c.table_by_id[tid], r)
                 for tid in c.group_tables[gid])
         for gid, members in c.groups.items()
     )
@@ -197,9 +207,9 @@ SCORERS: dict[tuple[str, str], Callable[[GenericRule, FixedContext], int]] = {
 
 def score_fixed_plan(guests: Sequence[Any], tables: Sequence[Any],
                      guest_tables: Mapping[str, str],
-                     rules: Sequence[GenericRule], *, layout=None) -> tuple[int, dict[str, int]]:
+                     rules: Sequence[GenericRule], *, layout=None, zones: Sequence[Any] = ()) -> tuple[int, dict[str, int]]:
     """One breakdown entry per enabled scoring instance; never hidden points."""
-    c = FixedContext(guests, tables, guest_tables, layout)
+    c = FixedContext(guests, tables, guest_tables, layout, zones=zones)
     lines = {}
     for rule in rules:
         if not rule.enabled or rule.mode != "soft":
@@ -207,14 +217,16 @@ def score_fixed_plan(guests: Sequence[Any], tables: Sequence[Any],
         key = (rule.engine, rule.mechanism)
         if key not in SCORERS:
             raise ValueError(f"No scorer registered for {key}")
+        c.assert_property_metadata(rule)
         lines[rule.id] = SCORERS[key](rule, c)
     return sum(lines.values()), lines
 
 
 def hard_violations(guests: Sequence[Any], tables: Sequence[Any],
-                    guest_tables: Mapping[str, str], rules: Sequence[GenericRule]) -> list[str]:
+                    guest_tables: Mapping[str, str], rules: Sequence[GenericRule],
+                    *, zones: Sequence[Any] = ()) -> list[str]:
     """Check hard mechanisms on fixed placements; pure diagnostic, not CP-SAT."""
-    c = FixedContext(guests, tables, guest_tables)
+    c = FixedContext(guests, tables, guest_tables, zones=zones)
     errors = []
     for t in tables:
         if sum(g.requires_chair for g in c.at_table[t.id]) > t.capacity:
@@ -223,6 +235,7 @@ def hard_violations(guests: Sequence[Any], tables: Sequence[Any],
         if not rule.enabled or rule.mode != "hard":
             continue
         key = (rule.engine, rule.mechanism)
+        c.assert_property_metadata(rule)
         if key == ("inter", "pair_relation"):
             a, b = (c.target_group(x) for x in rule.targets)
             shared = bool(c.group_tables[a] & c.group_tables[b])
@@ -231,16 +244,16 @@ def hard_violations(guests: Sequence[Any], tables: Sequence[Any],
         elif key == ("venue", "placement_by_criterion"):
             criterion = Criterion.model_validate(rule.criterion)
             matched = c.matching(criterion)
-            if any(g.id in matched
-                   and c.table_by_id[c.placement[g.id]].zone_id not in set(rule.zones)
-                   for g in guests if g.id in c.placement):
+            groups = {c.group_id(g) for g in guests if g.id in matched}
+            if any(c.table_by_id[tid].zone_id not in set(rule.zones)
+                   for gid in groups for tid in c.group_tables[gid]):
                 errors.append(rule.display_name)
         elif key == ("venue", "property_need"):
             criterion = Criterion.model_validate(rule.criterion)
             matched = c.matching(criterion)
-            if any(g.id in matched
-                   and not c.has_property(c.table_by_id[c.placement[g.id]], rule.property)
-                   for g in guests if g.id in c.placement):
+            groups = {c.group_id(g) for g in guests if g.id in matched}
+            if any(not c.satisfies_property(c.table_by_id[tid], rule)
+                   for gid in groups for tid in c.group_tables[gid]):
                 errors.append(rule.display_name)
         elif key == ("venue", "locked_assignment"):
             gid = c.target_group(rule.target)
