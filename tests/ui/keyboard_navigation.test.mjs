@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {JSDOM} from "jsdom";
+import {openChunk} from "./rule-editor-helpers.mjs";
 import {renderGenericRules} from "../../src/seating_optimizer/api/web/v2-rules.js";
 import {renderPlanWorkspace} from "../../src/seating_optimizer/api/web/plan-workspace.js";
 
@@ -31,11 +32,14 @@ test("rule edit headers have arrow navigation, Escape collapse and confirmed Del
   key(dom,root.querySelectorAll(".expand-rule")[0],"Escape");
   assert.equal(state.expandedRuleId,null);
   assert.equal(document.activeElement,root.querySelectorAll(".expand-rule")[0]);
+  assert.equal(root.querySelector("#delete-rule-0"),null,"destructive action is not on the collapsed card");
+  openChunk(root,0,"strength");
   root.querySelector("#delete-rule-0").click();
   assert.equal(state.rules.length,2,"first click requests confirmation");
   assert.ok(root.querySelector("#confirm-rule-delete-0"));
   root.querySelector("#cancel-rule-delete-0").click();
   assert.equal(state.rules.length,2,"cancel preserves rule");
+  openChunk(root,0,"strength");
   root.querySelector("#delete-rule-0").click();
   root.querySelector("#confirm-rule-delete-0").click();
   assert.equal(state.rules.length,1);

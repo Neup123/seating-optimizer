@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
 import { createApp } from "../../src/seating_optimizer/api/web/app.js";
+import { openChunk, openAppearance } from "./rule-editor-helpers.mjs";
 import { observedFields } from "../../src/seating_optimizer/api/web/v2-rules.js";
 import { attributeValues, attributeVocabulary, normalizeTags, normalizeAttributeValue } from "../../src/seating_optimizer/api/web/attribute-vocabulary.js";
 
@@ -171,10 +172,12 @@ test("catalog example is explicit inactive rule data; family attribute, floor pr
   assert.equal(r.name,example.label);
   assert.equal(r.enabled,false);assert.equal(r.color,"auto");assert.equal(r.icon,"auto");
   assert.equal(r.property_scope,"floor");assert.equal(r.property_match,"present");
+  openChunk(h.root,0,"who");
   h.set("#criterion-field","any_tag(needs)");
   assert.equal(h.$("#criterion-value").value,"null");
   assert.deepEqual([...h.$("#criterion-value").options].map(option=>JSON.parse(option.value)),[null,"Aisle","Quiet","Window"]);
   h.set("#criterion-value",JSON.stringify("Quiet"));
+  openChunk(h.root,0,"where");
   h.set("#rule-property","Quiet area");
   assert.match(h.$(".rule-summary").textContent,/Families.*Quiet.*must sit on floors with Quiet area/i);
   h.set("#rule-property-match","absent");
@@ -182,6 +185,7 @@ test("catalog example is explicit inactive rule data; family attribute, floor pr
   h.set("#rule-property-custom","New attribute");
   assert.equal(r.property,"New attribute");assert.equal(r.enabled,false);
   assert.match(h.root.textContent,/absence condition is satisfied everywhere/);
+  openChunk(h.root,0,"who");
   h.set("#criterion-match-mode","family");h.set("#criterion-party","001");
   assert.deepEqual(r.criterion,{subject:"guest",field:"party",op:"==",value:"001"});
   assert.match(h.$(".rule-summary").textContent,/Green family.*floors without New attribute/i);
@@ -191,28 +195,41 @@ test("catalog example is explicit inactive rule data; family attribute, floor pr
 
 test("rule appearance and description are editable labels and score signs stay visible",async()=>{
   const h=await setup();seed(h.app);
-  const r=rule(h,"property_need");h.set("#criterion-field","any_tag(needs)");h.set("#criterion-value",JSON.stringify("Window"));
+  const r=rule(h,"property_need");openChunk(h.root,0,"who");
+  h.set("#criterion-field","any_tag(needs)");h.set("#criterion-value",JSON.stringify("Window"));
+  openChunk(h.root,0,"where");
   h.set("#rule-property","Accessible");
   h.click("#rule-enabled-0");assert.equal(r.enabled,true);
   h.app.state.plan={status:"feasible",score_breakdown:[{rule_id:r.id,points:-5}],total_score:-5};
   h.app.state.planStale=false;
   h.app.render();
   const current=h.app.state.plan;
-  h.set("#rule-color-0","rose");h.set("#rule-icon-0","avoid");
-  h.set("#rule-description-0","Keep these guests away from conflicting attributes.");
+  openAppearance(h.root,0);h.set("#rule-color-0","rose");
+  openAppearance(h.root,0);h.set("#rule-icon-0","avoid");
+  openAppearance(h.root,0);h.set("#rule-description-0","Keep these guests away from conflicting attributes.");
   const card=h.$(".rule-accordion");
   assert.equal(card.dataset.ruleColor,"rose");assert.equal(card.dataset.ruleIcon,"avoid");
   assert.equal(r.description,"Keep these guests away from conflicting attributes.");
-  assert.ok(h.$(".rule-card-icon svg"));assert.match(h.$(".rule-description-summary").textContent,/Keep these guests/);
+  assert.ok(h.$(".rule-card-icon svg"));
+  assert.doesNotMatch(card.querySelector(".rule-accordion-head").textContent,/Keep these guests/,
+    "description remains editable without cluttering the sentence");
+  assert.equal(h.$("#rule-description-0").value,r.description);
   assert.equal(h.$(".rule-result-points").textContent,"Result: -5 pts");
   assert.equal(h.$(".rule-result-points .rule-score-badge").dataset.scoreSign,"negative");
   assert.equal(h.app.state.plan,current,"appearance edits do not invalidate the current seating result");
   assert.equal(h.app.state.planStale,false);
+  const search=h.$("#rule-search");search.value="away from conflicting attributes";
+  search.dispatchEvent(new h.dom.window.Event("input",{bubbles:true}));
+  assert.equal(h.root.querySelectorAll(".rule-accordion").length,1,"descriptions are searchable");
+  const rerenderedSearch=h.$("#rule-search");rerenderedSearch.value="nonsense no match";
+  rerenderedSearch.dispatchEvent(new h.dom.window.Event("input",{bubbles:true}));
+  assert.equal(h.root.querySelectorAll(".rule-accordion").length,0,"active filtering is not ignored");
 });
 
 test("saved party comparisons remain exact and reward scope follows actual portions",async()=>{
   const h=await setup();seed(h.app);
   const r=rule(h,"property_fit");
+  openChunk(h.root,0,"who");
   h.set("#criterion-match-mode","family");h.set("#criterion-party","001");
   assert.match(h.$(".criteria-editor").textContent,/reward once.*any occupied portion/i);
   assert.deepEqual(r.criterion,{subject:"guest",field:"party",op:"==",value:"001"});
@@ -238,6 +255,7 @@ test("legacy small-group marker and literal comma-containing place attribute ref
   const h=await setup();seed(h.app);
   h.app.state.tables[0].properties.push("SMALL_GROUP_PRIORITY","Quiet, Aisle");
   const r=rule(h,"property_need");
+  openChunk(h.root,0,"where");
   assert.ok(![...h.$("#rule-property").options].some(o=>o.value==="SMALL_GROUP_PRIORITY"));
   h.set("#rule-property-custom","SMALL_GROUP_PRIORITY");
   assert.equal(r.property,"SMALL_GROUP_PRIORITY");

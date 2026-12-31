@@ -1,0 +1,487 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Seating rules — inline editor prototype</title>
+<style>
+:root{color:#19313e;background:#f3f6f8;font:15px/1.45 system-ui,-apple-system,sans-serif}
+*{box-sizing:border-box}
+body{margin:0;min-width:0}
+button,input,select,textarea{font:inherit;color:inherit}
+button,summary{cursor:pointer}
+button:disabled,input:disabled{cursor:not-allowed}
+:focus-visible{outline:3px solid #17778a;outline-offset:3px}
+[hidden]{display:none!important}
+.app-header{background:#16333f;color:#fff;padding:16px max(16px,calc((100vw - 1060px)/2));display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.brand{font-size:17px;font-weight:800}.brand span{display:block;color:#b5d9e1;font-size:12px;font-weight:500}
+.preview-note{border:1px solid #6c9ca3;border-radius:20px;padding:4px 10px;font-size:12px;color:#e3f3f5}
+main{width:min(100%,1086px);margin:auto;padding:clamp(16px,4vw,36px) clamp(12px,3vw,26px) 36px}
+h1{font-size:26px;margin:0 0 4px;line-height:1.2}
+h2{font-size:17px;margin:0}p{margin:0}
+.help,.small{color:#4b6571;font-size:13px}
+.intro{margin:0 0 18px}
+.card{background:#fff;border:1px solid #cddde3;border-radius:12px;margin:0 0 14px;padding:14px}
+.card h2{margin-bottom:3px}
+.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:10px;align-items:end;min-width:0}
+.fields label,.single-field{display:grid;gap:5px;font-weight:700;font-size:13px;min-width:0;color:#3b5663}
+.control{width:100%;min-width:0;min-height:44px;border:1px solid #9fb6bf;border-radius:8px;padding:8px 10px;background:#fff}
+.control:focus-visible{outline-offset:0}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:7px 12px;border:1px solid #aebfc6;border-radius:8px;background:#fff;color:#245361;font-weight:700;line-height:1.2}
+.btn:hover{background:#eef6f7}.primary{background:#177588;color:#fff;border-color:#177588}
+.primary:hover{background:#125d70}.primary:disabled{background:#607d83;border-color:#607d83}
+.chooser{margin-top:12px}
+#example-help{margin-top:8px}
+.catalog-option{font-weight:500}
+.list-head{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin:18px 0 9px}
+.list-head h2{font-size:19px}
+#search{display:block;max-width:330px;margin-bottom:12px}
+.rule{--accent:#475569;--tint:#f4f7f9;--edge:#a6b8bf;border:1px solid var(--edge);border-radius:11px;background:#fff;margin-bottom:9px;min-width:0}
+.rule[data-color="floor"],.rule[data-color="blue"]{--accent:#23577a;--tint:#eef6fc;--edge:#a9c5d6}
+.rule[data-color="table"],.rule[data-color="teal"]{--accent:#14635f;--tint:#eaf7f4;--edge:#9bc6bf}
+.rule[data-color="family"],.rule[data-color="purple"]{--accent:#59477b;--tint:#f4effa;--edge:#c9b9d8}
+.rule[data-color="global"],.rule[data-color="amber"]{--accent:#745325;--tint:#fff7e8;--edge:#d9c79d}
+.rule[data-color="green"]{--accent:#275b41;--tint:#ecf8ef;--edge:#aac8ac}
+.rule[data-color="rose"]{--accent:#873b42;--tint:#fff2f3;--edge:#d7acb3}
+.rule-head{display:grid;grid-template-columns:34px minmax(0,1fr) auto;align-items:center;gap:10px;padding:9px 12px;background:var(--tint);border-radius:10px;min-width:0}
+.rule[data-open="true"]>.rule-head{position:sticky;top:0;z-index:2;border-radius:10px 10px 0 0;border-bottom:1px solid var(--edge)}
+.icon{display:grid;place-items:center;width:34px;height:34px;flex:none;border:1px solid var(--edge);border-radius:8px;color:var(--accent);font-weight:800;background:#fff9}
+.sentence{font-weight:720;overflow-wrap:anywhere;line-height:1.35}
+.actions,.status-line{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.actions{justify-content:flex-end}
+.state-label{font-size:12px;color:#4b5e66}
+.toggle{display:flex;gap:6px;align-items:center;font-size:13px;font-weight:650;min-height:44px;padding-inline:5px}
+.toggle input{width:19px;height:19px;margin:0;accent-color:#177588}
+.score{display:inline-flex;gap:6px;align-items:center;padding:3px 7px;border-radius:7px;border:1px solid #aabdc4;background:#fff;color:#324851;font-size:12px;font-weight:750;white-space:nowrap}
+.score[data-sign="gain"]{color:#1f6039;background:#f1faf3;border-color:#a8c6b1}
+.score[data-sign="loss"]{color:#8e2c2d;background:#fff1f0;border-color:#d6a7a5}
+.score-track{display:grid;grid-template-columns:1fr 1fr;width:38px;height:6px;background:#dfe8eb;position:relative;overflow:hidden;border-radius:4px}
+.score-track::after{content:"";position:absolute;inset:0 auto 0 50%;background:#445e6a;width:1px}
+.score-track i{height:100%;display:block;background:currentColor}
+.score-track .negative{justify-self:end}
+.rule-body{padding:10px 12px 12px;min-width:0}
+.feedback{margin:0 0 9px;color:#665527;font-size:13px}
+.chunk+.chunk{margin-top:7px}
+.chunk{border:1px solid #cbdce2;border-radius:9px;min-width:0}
+.chunk-toggle{width:100%;min-height:47px;display:grid;grid-template-columns:minmax(125px,145px) minmax(0,1fr) 13px;align-items:center;text-align:left;gap:8px;background:#f6fafb;border:0;border-radius:8px;padding:8px 11px;color:#243f4e}
+.chunk-toggle[aria-expanded="true"]{border-radius:8px 8px 0 0;background:#eaf4f6;box-shadow:inset 0 -1px #cfdee3}
+.chunk-title{font-weight:750}
+.chunk-summary{font-size:13px;color:#425b68;overflow-wrap:anywhere}
+.chunk-panel{padding:11px;min-width:0}
+.panel-help{margin:8px 0 0}
+.chunk-panel details{border:1px solid #cbdce2;border-radius:8px;margin-top:12px;background:#f8fbfc}
+.chunk-panel details summary{padding:10px;font-weight:650;min-height:44px}
+.chunk-panel details .fields{padding:0 10px 10px}
+.chunk-panel textarea{resize:vertical;min-height:64px}
+.editor-actions{margin-top:10px;justify-content:space-between}
+.lower-action{color:#8b3735}
+.editor-actions .small{max-width:70ch}
+@media(max-width:680px){
+  .fields{grid-template-columns:minmax(0,1fr)}
+  .rule-head{grid-template-columns:30px minmax(0,1fr);gap:7px;padding:8px}
+  .icon{width:30px;height:30px}
+  .rule-head>.actions{grid-column:1/-1;justify-content:flex-end}
+  .rule-head>.actions>.score{margin-right:auto}
+  .rule-body{padding:8px}
+  .chunk-toggle{grid-template-columns:minmax(0,1fr) 13px;gap:2px 6px}
+  .chunk-toggle .chunk-summary{grid-row:2;grid-column:1}
+  .chunk-toggle .chevron{grid-column:2;grid-row:1/3}
+  .editor-actions{align-items:flex-start}
+  .editor-actions .small{flex:1 1 100%}
+}
+</style>
+</head>
+<body>
+<header class="app-header"><div class="brand">Seating Plan Optimizer<span>Rules · interaction prototype</span></div><span class="preview-note">Sample data only · no changes leave this page</span></header>
+<main>
+<h1>Rules</h1>
+<p class="intro help">Review the rules at a glance. Edit one part at a time without leaving the list.</p>
+<section class="card" aria-labelledby="create-title">
+  <h2 id="create-title">Create a rule</h2>
+  <p class="help">Choose a type or example. New rules stay inactive until you enable them.</p>
+  <div class="fields chooser">
+    <label>Applies to<select class="control" id="create-category"></select></label>
+    <label>Rule type<select class="control" id="create-type"></select></label>
+    <label>Start from example<select class="control" id="create-preset"></select></label>
+    <button class="btn primary" id="add-rule" type="button">Add inactive draft</button>
+  </div>
+  <p class="help" id="example-help"></p>
+  <div id="creator-slot"></div>
+</section>
+<section aria-labelledby="rules-title">
+  <div class="list-head"><h2 id="rules-title">Your rules</h2><p class="small" id="rule-count"></p></div>
+  <input class="control" id="search" type="search" aria-label="Filter rules" placeholder="Find a rule">
+  <div id="rules-list"></div>
+</section>
+<p class="help" id="announcement" role="status" aria-live="polite"></p>
+<p class="help" style="margin-top:20px">This design review simulates attribute match/conflict, floor selection, two-family relationships, and table locks. Other examples stay visible in the picker but do not simulate scoring or placement. Reload to reset the sample.</p>
+</main>
+<script id="preset-data" type="application/json">
+[
+  {"id":"named-parties-together","label":"Keep two selected parties together","description":"Choose both parties; the existing together relationship applies.","engine":"inter","kind":"pair_relation","mode":"hard","relation":"together"},
+  {"id":"named-parties-apart","label":"Keep two selected parties apart","description":"Choose both parties; require separate tables.","engine":"inter","kind":"pair_relation","mode":"hard","relation":"apart"},
+  {"id":"required-table-match","label":"Require a table attribute","description":"Match people or families by their own attribute, then require a selected table attribute.","engine":"venue","kind":"property_need","mode":"hard","scope":"table","match":"present","subject":"guest"},
+  {"id":"required-floor-match","label":"Require a floor attribute","description":"Match people or families by their own attribute, then require a selected floor attribute.","engine":"venue","kind":"property_need","mode":"hard","scope":"floor","match":"present","subject":"family"},
+  {"id":"required-table-conflict","label":"Avoid a conflicting table attribute (required)","description":"For matching people or families, the selected table attribute must be absent.","engine":"venue","kind":"property_need","mode":"hard","scope":"table","match":"absent","subject":"family"},
+  {"id":"required-floor-conflict","label":"Avoid a conflicting floor attribute (required)","description":"For matching people or families, the selected floor attribute must be absent.","engine":"venue","kind":"property_need","mode":"hard","scope":"floor","match":"absent","subject":"family"},
+  {"id":"preferred-place-match","label":"Prefer a matching place attribute","description":"Choose a floor or table attribute. Count missed preference points per affected guest.","engine":"venue","kind":"property_need","mode":"soft","scope":"table","match":"present","points":5,"polarity":"penalty","subject":"guest"},
+  {"id":"preferred-place-conflict","label":"Prefer to avoid a conflicting place attribute","description":"Choose a floor or table attribute. Count missed preference points if it is present.","engine":"venue","kind":"property_need","mode":"soft","scope":"table","match":"absent","points":5,"polarity":"penalty","subject":"guest"},
+  {"id":"allowed-floors-by-criterion","label":"Require selected floors for matching people","description":"Choose the guest/family condition and allowed floors from the actual venue.","engine":"venue","kind":"placement_by_criterion","mode":"hard","subject":"guest"},
+  {"id":"preferred-floors-by-criterion","label":"Prefer selected floors for matching people","description":"Choose a condition and preferred floors. Reward matching placements, not extra tags.","engine":"venue","kind":"placement_by_criterion","mode":"soft","points":5,"polarity":"reward","subject":"guest"},
+  {"id":"group-matching-guests","label":"Seat people sharing a selected value together","description":"Reward a relevant pair at the same table once, even if they share several selected values.","engine":"inter","kind":"criterion_pairs","mode":"soft","points":5,"polarity":"reward","subject":"guest"},
+  {"id":"avoid-conflicting-guests","label":"Avoid mixing different relevant guest values","description":"Penalize a conflicting pair only relative to the chosen attribute.","engine":"inter","kind":"criterion_pairs","mode":"soft","points":5,"polarity":"penalty","subject":"guest"},
+  {"id":"group-matching-family-members","label":"Keep matching family members together","description":"Reward relevant matching pairs within the same family.","engine":"intra","kind":"own_attribute_grouping","mode":"soft","points":5,"polarity":"reward","subject":"guest"},
+  {"id":"avoid-conflicting-family-members","label":"Avoid conflicting values within family placements","description":"Penalize relevant unlike pairs within a family.","engine":"intra","kind":"own_attribute_grouping","mode":"soft","points":5,"polarity":"penalty","subject":"guest"},
+  {"id":"fewest-family-portions","label":"Keep each family in as few portions as possible","description":"Penalize each additional table portion; never changes structural split permission.","engine":"intra","kind":"split_term","mode":"soft","points":1000000,"polarity":"penalty"},
+  {"id":"family-split-quality","label":"Optimize family split quality","description":"Use the existing independently configurable split-quality terms and priorities.","engine":"intra","kind":"split_quality","mode":"soft"},
+  {"id":"split-portion-privacy","label":"Avoid other parties in a split family’s portions","description":"Penalize sharing for split families only; ordinary tables can still mix.","engine":"intra","kind":"split_mixing_term","mode":"soft","points":100,"polarity":"penalty"},
+  {"id":"avoid-empty-seats","label":"Avoid empty seats at occupied tables","description":"Penalize empty chairs only on occupied tables.","engine":"venue","kind":"holes_term","mode":"soft","points":1,"polarity":"penalty"},
+  {"id":"avoid-alone-on-floor","label":"Avoid a lone family on a floor","description":"Choose any deliberate exclusions; charge only if another floor is occupied.","engine":"inter","kind":"companionship","mode":"soft","points":5,"polarity":"penalty"},
+  {"id":"rank-party-places","label":"Rank places for a selected party","description":"Choose a party and ordered tiers of floor or table sets; stages are not weighted points.","engine":"venue","kind":"tiered_placement","mode":"staged"},
+  {"id":"mark-smaller-families","label":"Set seating order by family size","description":"Choose a size comparison and low-priority grade; never selects who is left unseated.","engine":"stage","kind":"priority_mark","mode":"mark","subject":"family"},
+  {"id":"mark-selected-party","label":"Set seating order for a named party","description":"Choose a party and grade. Only an operator may confirm an unseated party.","engine":"stage","kind":"priority_mark","mode":"mark"},
+  {"id":"reward-family-fit","label":"Reward a matching family at a place with the selected attribute","description":"Choose a family condition and place attribute. Reward the family once.","engine":"venue","kind":"property_fit","mode":"soft","scope":"table","match":"present","points":5,"polarity":"reward","subject":"family"},
+  {"id":"reward-small-party-fit","label":"Prefer a small family at a chosen place attribute","description":"Choose the table/floor attribute; adjust the family-size condition and weight if needed.","engine":"venue","kind":"property_fit","mode":"soft","scope":"table","match":"present","points":1,"polarity":"reward","subject":"family"},
+  {"id":"last-empty-chair-pattern","label":"Avoid a single party at a table with one empty chair","description":"A reusable table pattern: both independent occupancy conditions must match.","engine":"inter","kind":"table_pattern","mode":"soft","points":5,"polarity":"penalty"},
+  {"id":"table-count-pattern","label":"Compose a table occupancy condition","description":"Combine supported count comparisons with AND; choose the points effect.","engine":"inter","kind":"table_pattern","mode":"soft","points":5,"polarity":"penalty"},
+  {"id":"lock-party-table","label":"Lock a selected party to a table","description":"Choose the actual party and destination table; this is a hard placement constraint.","engine":"venue","kind":"locked_assignment","mode":"hard"}
+]
+</script>
+<script>
+"use strict";
+const savedExamples = JSON.parse(document.getElementById("preset-data").textContent);
+const categories = {intra:"Within a family",inter:"Between people / families",table:"Table composition",venue:"Venue & placement",stage:"Priority order"};
+const kinds = {split_quality:"Family split quality",split_term:"Keep a family together",split_mixing_term:"Avoid mixing split families",
+ own_attribute_grouping:"Group a family by attribute",pair_relation:"Place two families together / apart",criterion_pairs:"Connect matching people",
+ table_pattern:"Table occupancy pattern",companionship:"Avoid solitary placement",placement_by_criterion:"Place matching guests on floors",
+ tiered_placement:"Placement preference tiers",property_need:"Require or prefer a place attribute",holes_term:"Avoid empty seats",
+ property_fit:"Reward a matching place attribute",locked_assignment:"Lock a family to a table",priority_mark:"Mark seating priority"};
+const familyNames = ["Aren family","Belen family","Cedar family","Doran family"];
+const families = [
+  {name:familyNames[0],fields:{Mobility:["Step-free"],Language:["English","Greek"]}},
+  {name:familyNames[1],fields:{Mobility:["Step-free"],Language:["English"]}},
+  {name:familyNames[2],fields:{Mobility:["No restriction"],Language:["Greek"]}},
+  {name:familyNames[3],fields:{Mobility:["No restriction"],Language:["Hebrew"]}},
+];
+const floors = [
+  {name:"Garden Hall",tags:["Step-free","Near entrance"]}, {name:"Terrace",tags:["Quiet"]},
+  {name:"Mezzanine",tags:["Near stage"]},
+];
+const tables = [
+  {name:"Garden 1",tags:["Accessible","Wide aisle"]}, {name:"Garden 2",tags:["Near entrance"]},
+  {name:"Terrace 1",tags:["Quiet","Accessible"]}, {name:"Mezzanine 1",tags:["Near stage"]},
+];
+const dormant = "Inactive draft";
+const mock = new Set(["property_need","property_fit","pair_relation","placement_by_criterion","locked_assignment"]);
+const chunkNames = {who:"Who",where:"Where or with whom",strength:"Strength & look"};
+const colorChoices = {auto:"Automatic (condition scope)",family:"Family",table:"Table",floor:"Floor",global:"Across the event",
+ neutral:"Neutral",blue:"Blue",teal:"Teal",green:"Green",amber:"Amber",rose:"Rose",purple:"Purple"};
+const iconChoices = {auto:"Automatic (condition type)",family:"Family",table:"Table",floor:"Floor",people:"People",pair:"Relationship",
+ check:"Required",avoid:"Avoid",lock:"Lock",priority:"Priority",split:"Split",capacity:"Capacity",layout:"Placement",star:"Preference",info:"Information"};
+const iconMarks = {family:"♟",table:"▦",floor:"▤",people:"♟",pair:"⇆",check:"✓",avoid:"⊘",lock:"▣",priority:"↟",
+ split:"↗",capacity:"▥",layout:"▤",star:"☆",info:"ⓘ"};
+const defaultRule = {subject:"family",field:"",op:"is",value:"",family:"",otherFamily:"",relation:"together",table:"",floor:"",
+ scope:"table",attribute:"",match:"present",mode:"hard",polarity:"reward",points:5,name:"",description:"",color:"auto",icon:"auto",enabled:false};
+let nextId=5;
+const rules = [
+  {...defaultRule,id:"rule-1",kind:"property_need",field:"Mobility",value:"Step-free",scope:"floor",attribute:"Step-free",enabled:true,name:"Step-free placement"},
+  {...defaultRule,id:"rule-2",kind:"property_fit",field:"Language",value:"English",scope:"table",attribute:"Quiet",mode:"soft",points:25,enabled:true,name:"Quiet tables"},
+  {...defaultRule,id:"rule-3",kind:"pair_relation",family:familyNames[2],otherFamily:familyNames[3],relation:"apart",mode:"soft",polarity:"penalty",points:2,name:"Separate families"},
+  {...defaultRule,id:"rule-4",kind:"locked_assignment",family:familyNames[0],table:"Garden 1",enabled:true,name:"Garden table lock"},
+];
+// Viewing, editing one rule/one chunk, or editing the new pinned draft all
+// stay on this document. Only the explicit Active checkbox changes activation.
+const ui = {open:null,chunk:"who",pin:null,appearance:false,originY:0};
+const $ = id => document.getElementById(id);
+function el(tag, cls, value) {
+  const element=document.createElement(tag);
+  if(cls)element.className=cls;
+  if(value!==undefined)element.textContent=value;
+  return element;
+}
+function btn(label, cls, id, clicked) {
+  const button=el("button",cls,label); button.type="button"; button.id=id;
+  button.addEventListener("click",clicked); return button;
+}
+function selectOptions(element, entries, value) {
+  element.replaceChildren(...entries.map(([key,label])=>{const option=el("option","catalog-option",label); option.value=key;return option;}));
+  element.value=value;
+}
+const entries = values => values.map(value=>[value,value]);
+const withChoice = (entries,label) => [["",label],...entries];
+const fieldId = (rule, key) => `${rule.id}-${key}`;
+const fieldValues = field => [...new Set(families.flatMap(family=>family.fields[field]||[]))].sort();
+const scopePlaces = scope => scope==="floor"?floors:tables;
+const attributeValues = scope => [...new Set(scopePlaces(scope).flatMap(place=>place.tags))].sort();
+const propertyKind = rule => rule.kind==="property_need"||rule.kind==="property_fit";
+const namedKind = rule => rule.kind==="pair_relation"||rule.kind==="locked_assignment";
+function who(rule) {
+  if(namedKind(rule))return rule.family||"Choose a family";
+  if(!mock.has(rule.kind))return "Depends on the rule type";
+  if(!rule.field)return "Choose a field";
+  return `${rule.field} ${rule.op==="is not"?"is not":rule.value?"is":"·"} ${rule.value||"any known value"}`;
+}
+function where(rule) {
+  if(propertyKind(rule))return rule.attribute?`${rule.scope==="floor"?"Floor":"Table"} ${rule.match==="absent"?"without":"with"} ${rule.attribute}`:`Choose a ${rule.scope} attribute`;
+  if(rule.kind==="placement_by_criterion")return rule.floor||"Choose a floor";
+  if(rule.kind==="locked_assignment")return rule.table||"Choose a table";
+  if(rule.kind==="pair_relation")return rule.otherFamily?`${rule.relation==="apart"?"Apart from":"Together with"} ${rule.otherFamily}`:"Choose the other family";
+  return "Depends on the rule type";
+}
+function scoreText(rule) {
+  return rule.mode==="hard"?"Required":rule.mode==="soft"?`${rule.polarity==="penalty"?"−":"+"}${rule.points} pts`:rule.mode==="staged"?"Ranked placements":"Seating order";
+}
+function sentence(rule) {
+  const effect=rule.mode==="hard"?"Require":"Prefer";
+  if(propertyKind(rule))return `${effect} ${rule.subject==="family"?"families":"guests"} matching “${who(rule)}” to use ${rule.attribute?`a ${rule.scope} ${rule.match==="absent"?"without":"with"} “${rule.attribute}”`:`a ${rule.scope} with a selected attribute`}.`;
+  if(rule.kind==="placement_by_criterion")return `${effect} ${rule.subject==="family"?"families":"guests"} matching “${who(rule)}” on ${rule.floor||"a selected floor"}.`;
+  if(rule.kind==="locked_assignment")return `Seat ${rule.family||"the selected family"} at ${rule.table||"a selected table"}.`;
+  if(rule.kind==="pair_relation")return `${effect} ${rule.family||"one family"} and ${rule.otherFamily||"another family"} to sit ${rule.relation}.`;
+  return ((rule.exampleLabel || kinds[rule.kind] || "Rule").replace(/\.$/,""))+".";
+}
+function isReady(rule) {
+  if(propertyKind(rule))return Boolean(rule.field&&rule.attribute&&(rule.op!=="is not"||rule.value));
+  if(rule.kind==="placement_by_criterion")return Boolean(rule.field&&rule.floor&&(rule.op!=="is not"||rule.value));
+  if(rule.kind==="locked_assignment")return Boolean(rule.family&&rule.table);
+  if(rule.kind==="pair_relation")return Boolean(rule.family&&rule.otherFamily&&rule.family!==rule.otherFamily);
+  return false;
+}
+function loadedCounts(rule) {
+  // Count literal targets only. These are not selected guests, available
+  // seats, a scoring forecast, or a duplicate constraint evaluator.
+  if(!isReady(rule))return "";
+  if(rule.kind==="pair_relation")return "2 named families in sample data";
+  if(rule.kind==="locked_assignment")return "1 named family · 1 named table in sample data";
+  if(rule.kind==="placement_by_criterion")return "1 selected floor in sample data";
+  const tag=rule.attribute.trim();
+  if(!propertyKind(rule)||!tag||!/^[- A-Za-z0-9]+$/.test(tag))return "";
+  const places=scopePlaces(rule.scope).filter(place=>
+    place.tags.some(candidate=>candidate.toLowerCase()===tag.toLowerCase())!==(rule.match==="absent")).length;
+  return `${places} matching ${rule.scope}${places===1?"":"s"} in sample data`;
+}
+function presentation(rule) {
+  const automatic = propertyKind(rule)?rule.scope:rule.kind==="placement_by_criterion"?"floor":rule.kind==="locked_assignment"?"family":
+    rule.kind==="table_pattern"?"table":rule.kind.startsWith("split")?"family":"global";
+  const icon = rule.icon==="auto"?(rule.kind==="pair_relation"?"pair":rule.kind==="locked_assignment"?"lock":
+    rule.match==="absent"?"avoid":({global:"people"})[automatic]||automatic):rule.icon;
+  return {color:rule.color==="auto"?automatic:rule.color,icon,scope:automatic};
+}
+function scoreChip(rule) {
+  const chip=el("span","score",scoreText(rule));
+  if(rule.mode==="soft"){
+    const loss=rule.polarity==="penalty";
+    chip.dataset.sign=loss?"loss":"gain";
+    const track=el("span","score-track");track.setAttribute("aria-hidden","true");
+    const width=Math.max(10,Math.min(100,Math.log1p(rule.points)/Math.log1p(Math.max(25,rule.points))*100));
+    const a=el("i","negative"),b=el("i","positive"); a.style.width=(loss?width:0)+"%"; b.style.width=(loss?0:width)+"%";
+    track.append(a,b);chip.append(track);
+    chip.setAttribute("aria-label",`${scoreText(rule)} · ${loss?"loss":"gain"}`);
+  }
+  return chip;
+}
+function selectField(rule,key,label,options,after) {
+  const wrap=el("label","",label), select=el("select","control");select.id=fieldId(rule,key);
+  selectOptions(select,options,rule[key]); select.addEventListener("change",()=>{rule[key]=select.value;after?.();render(select.id);});
+  wrap.append(select);return wrap;
+}
+function textField(rule,key,label,{list,textarea=false,number=false}={}) {
+  const wrap=el("label","",label), input=el(textarea?"textarea":"input","control"); input.id=fieldId(rule,key);
+  if(!textarea){input.type=number?"number":"text"; if(number){input.min="1";input.step="1";}}
+  input.value=rule[key]??"";
+  if(list){
+    const choices=el("datalist"); choices.id=input.id+"-suggestions";
+    for(const value of list){const option=el("option");option.value=value;choices.append(option);}
+    input.setAttribute("list",choices.id);wrap.append(choices);
+  }
+  input.addEventListener("input",()=>{
+    if(number){
+      const amount=Number(input.value);
+      if(!Number.isSafeInteger(amount)||amount<1)return;
+      rule[key]=amount;
+    }else rule[key]=input.value;
+    refresh(rule);
+  });
+  wrap.append(input);return wrap;
+}
+function whoControls(rule) {
+  const fields=el("div","fields");
+  if(namedKind(rule))fields.append(selectField(rule,"family","Family",withChoice(entries(familyNames),"Choose a family")));
+  else if(mock.has(rule.kind))fields.append(
+    selectField(rule,"subject","Match", [["family","Families"],["guest","Guests"]]),
+    selectField(rule,"field","Field",withChoice(entries(Object.keys(families[0].fields)),"Choose a field"),()=>{rule.value="";}),
+    selectField(rule,"op","Comparison",entries(["is","is not"]),()=>{rule.value="";}),
+    selectField(rule,"value","Value",withChoice(entries(fieldValues(rule.field)),rule.op==="is"?"Any known value":"Choose a value"))
+  );
+  else fields.append(el("p","help","The production editor keeps the rule-specific controls here; this recipe is not simulated in this sample."));
+  return fields;
+}
+function whereControls(rule) {
+  const fields=el("div","fields");
+  if(propertyKind(rule))fields.append(
+    selectField(rule,"scope","Place", [["table","Tables"],["floor","Floors"]],()=>{rule.attribute="";}),
+    selectField(rule,"match","Match", [["present","Has this attribute"],["absent","Does not have this attribute"]]),
+    textField(rule,"attribute","Choose or type an attribute",{list:attributeValues(rule.scope)})
+  );
+  else if(rule.kind==="placement_by_criterion")fields.append(selectField(rule,"floor","Floor",withChoice(entries(floors.map(f=>f.name)),"Choose a floor")));
+  else if(rule.kind==="locked_assignment")fields.append(selectField(rule,"table","Table",withChoice(entries(tables.map(t=>t.name)),"Choose a table")));
+  else if(rule.kind==="pair_relation")fields.append(selectField(rule,"otherFamily","Other family",withChoice(entries(familyNames.filter(name=>name!==rule.family)),"Choose a family")),
+    selectField(rule,"relation","Relationship",[["together","Sit together"],["apart","Sit apart"]]));
+  else fields.append(el("p","help","This rule type may not use a fixed place or another family."));
+  return fields;
+}
+function strengthControls(rule) {
+  const area=el("div"),fields=el("div","fields");
+  if(mock.has(rule.kind)&&!["locked_assignment","property_fit"].includes(rule.kind))
+    fields.append(selectField(rule,"mode","Strength",[["hard","Required"],["soft","Weighted preference"]]));
+  if(rule.mode==="soft"){
+    const effects=rule.kind==="pair_relation"?[["reward","Reward"],["penalty","Penalty"]]:
+      rule.kind==="property_need"?[["penalty","Penalty"]]:[["reward","Reward"]];
+    fields.append(selectField(rule,"polarity","Scoring effect",effects),textField(rule,"points","Points",{number:true}));
+  }
+  if(fields.childNodes.length)area.append(fields);
+  if(rule.mode==="soft")area.append(el("p","help panel-help","More points make this preference count more; they never override a requirement."));
+  const details=el("details");details.open=ui.appearance;
+  details.append(el("summary","","Appearance and description"));
+  details.addEventListener("toggle",()=>{if(ui.open===rule.id)ui.appearance=details.open;});
+  const appearance=el("div","fields");
+  appearance.append(textField(rule,"name","Name"),textField(rule,"description","Description",{textarea:true}),
+    selectField(rule,"color","Card color / background",Object.entries(colorChoices)),
+    selectField(rule,"icon","Rule icon",Object.entries(iconChoices)));
+  details.append(appearance);area.append(details);return area;
+}
+const chunkControls={who:whoControls,where:whereControls,strength:strengthControls};
+function chunk(rule,key){
+  const section=el("section","chunk"), open=ui.chunk===key, buttonId=fieldId(rule,key+"-button"), panelId=fieldId(rule,key+"-panel");
+  const opener=btn("","chunk-toggle",buttonId,()=>{ui.chunk=ui.chunk===key?"":key;render(buttonId);});
+  opener.setAttribute("aria-expanded",String(open));opener.setAttribute("aria-controls",panelId);
+  opener.append(el("span","chunk-title",chunkNames[key]),el("span","chunk-summary"),el("span","chevron",open?"⌄":"›"));
+  section.append(opener);
+  const panel=el("div","chunk-panel");panel.id=panelId;panel.hidden=!open;panel.setAttribute("role","region");panel.setAttribute("aria-labelledby",buttonId);
+  if(open)panel.append(chunkControls[key](rule));
+  section.append(panel);return section;
+}
+function announce(message){$("announcement").textContent=message;}
+function editRule(rule){
+  const wasOpen=ui.open===rule.id;
+  const restoreY=wasOpen?ui.originY:window.scrollY;
+  if(!wasOpen)ui.originY=restoreY;
+  ui.open=wasOpen?null:rule.id;ui.chunk="who";ui.appearance=false;
+  render(fieldId(rule,"edit"),restoreY);
+}
+function row(rule){
+  const article=el("article","rule");article.id=rule.id;article.dataset.open=String(ui.open===rule.id);
+  const head=el("div","rule-head"),identity=el("span","icon"), copy=el("div"),
+    summary=el("p","sentence"),counts=el("p","small"),controls=el("div","actions");
+  summary.id=fieldId(rule,"sentence");counts.id=fieldId(rule,"counts");
+  copy.append(summary,counts);
+  const score=el("span");score.id=fieldId(rule,"score");
+  const switchLabel=el("label","toggle"),checkbox=el("input");
+  checkbox.type="checkbox";checkbox.id=fieldId(rule,"active");
+  const status=el("span","state-label");status.id=fieldId(rule,"status");
+  switchLabel.append(checkbox,status);
+  checkbox.addEventListener("change",()=>{
+    if(checkbox.checked&&!isReady(rule)){checkbox.checked=false;return;}
+    rule.enabled=checkbox.checked; refresh(rule);updateCount();
+    announce(rule.enabled?"Rule is active.":"Rule is inactive.");
+  });
+  const button=btn(ui.open===rule.id?"Done":"Edit","btn",fieldId(rule,"edit"),()=>editRule(rule));
+  button.setAttribute("aria-expanded",String(ui.open===rule.id));button.setAttribute("aria-controls",fieldId(rule,"body"));
+  button.setAttribute("aria-label",`${ui.open===rule.id?"Close rule editor":"Edit rule"}: ${rule.name||kinds[rule.kind]}`);
+  controls.append(score,switchLabel,button);head.append(identity,copy,controls);article.append(head);
+  article.setAttribute("aria-labelledby",summary.id);
+  const body=el("div","rule-body");body.id=fieldId(rule,"body");body.hidden=ui.open!==rule.id;
+  if(ui.open===rule.id){
+    for(const key of Object.keys(chunkNames))body.append(chunk(rule,key));
+    const footer=el("div","actions editor-actions");
+    footer.append(el("span","small","Changes are kept in this sample as you make them."),btn("Duplicate draft","btn",fieldId(rule,"copy"),()=>{
+      const newRule={...rule,id:"rule-"+nextId++,enabled:false,name:(rule.name||kinds[rule.kind])+" (copy)"};
+      const index=rules.indexOf(rule);rules.splice(index+1,0,newRule);
+      ui.open=newRule.id;ui.chunk="who";ui.appearance=false;
+      if(ui.pin===rule.id)ui.pin=newRule.id;
+      $("search").value="";render(fieldId(newRule,"edit"));
+      announce("Duplicated as an inactive draft.");
+    }),btn("Done","btn",fieldId(rule,"done"),()=>editRule(rule)));
+    body.append(footer);
+  }
+  article.append(body);
+  article.addEventListener("keydown",event=>{
+    if(event.key!=="Escape"||ui.open!==rule.id)return;
+    const target=event.target;
+    if(target instanceof HTMLInputElement||target instanceof HTMLTextAreaElement||target instanceof HTMLSelectElement)return;
+    event.preventDefault();editRule(rule);
+  });
+  return article;
+}
+function refresh(rule) {
+  const article=$(rule.id);if(!article)return;
+  const display=presentation(rule);
+  article.dataset.color=display.color;
+  const icon=article.querySelector(".icon");
+  icon.textContent=iconMarks[display.icon];icon.setAttribute("role","img");
+  icon.setAttribute("aria-label",`${colorChoices[display.scope]} condition · ${iconChoices[display.icon]}`);
+  $(fieldId(rule,"sentence")).textContent=sentence(rule);
+  const count=loadedCounts(rule),countEl=$(fieldId(rule,"counts"));
+  countEl.hidden=ui.open!==rule.id||!count;countEl.textContent=count;
+  $(fieldId(rule,"score")).replaceChildren(scoreChip(rule));
+  const box=$(fieldId(rule,"active"));
+  box.checked=rule.enabled;box.disabled=!rule.enabled&&!isReady(rule);
+  box.setAttribute("aria-label",`Activate rule: ${rule.name||kinds[rule.kind]}`);
+  $(fieldId(rule,"status")).textContent=rule.enabled?"Active":dormant;
+  for(const [key,text] of Object.entries({who:who(rule),where:where(rule),strength:scoreText(rule)})){
+    const header=$(fieldId(rule,key+"-button"));if(header)header.querySelector(".chunk-summary").textContent=text;
+  }
+}
+function updateCount(){
+  const active=rules.filter(rule=>rule.enabled).length;
+  $("rule-count").textContent=`${active} active · ${rules.length-active} inactive`;
+}
+function render(focusId="",y=window.scrollY){
+  const query=$("search").value.trim().toLowerCase();
+  const shown=rules.filter(rule=>rule.id!==ui.pin&&(!query||[rule.name,sentence(rule),rule.description].some(text=>text?.toLowerCase().includes(query))));
+  const pin=rules.find(rule=>rule.id===ui.pin);
+  $("creator-slot").replaceChildren(...(pin?[row(pin)]:[]));
+  $("rules-list").replaceChildren(...(shown.length?shown.map(row):[el("p","help","No matching rules.")]));
+  if(pin)refresh(pin);
+  for(const rule of shown)refresh(rule);
+  updateCount();
+  window.scrollTo(0,y);
+  if(focusId)$(focusId)?.focus({preventScroll:true});
+}
+const recipeGroup = example => example.engine==="inter"&&example.kind==="table_pattern"?"table":example.engine;
+const byCategory = category => savedExamples.filter(example=>recipeGroup(example)===category);
+function syncTypes(){
+  const options = [...new Set(byCategory($("create-category").value).map(example=>example.kind))];
+  selectOptions($("create-type"),options.map(kind=>[kind,kinds[kind]]),options[0]);syncExamples();
+}
+function syncExamples(){
+  const options = byCategory($("create-category").value).filter(example=>example.kind===$("create-type").value);
+  selectOptions($("create-preset"),[["","Custom rule (no example)"],...options.map(example=>[example.id,example.label])],"");
+  updateExample();
+}
+function updateExample(){
+  const chosen = savedExamples.find(example=>example.id===$("create-preset").value);
+  $("example-help").textContent=chosen?.description || "Customize an inactive draft from the type you choose.";
+}
+selectOptions($("create-category"),Object.entries(categories),"venue");syncTypes();
+$("create-category").addEventListener("change",syncTypes);$("create-type").addEventListener("change",syncExamples);
+$("create-preset").addEventListener("change",updateExample);
+$("search").addEventListener("input",()=>render());
+$("add-rule").addEventListener("click",()=>{
+  const example=savedExamples.find(item=>item.id===$("create-preset").value),kind=$("create-type").value;
+  const draft={...defaultRule,id:"rule-"+nextId++,kind,exampleLabel:example?.label||"",
+    scope:example?.scope||"table",match:example?.match||"present",relation:example?.relation||"together",
+    subject:example?.subject||"family",mode:example?.mode||(kind==="property_fit"?"soft":"hard"),
+    points:example?.points||5,polarity:example?.polarity||(kind==="property_need"?"penalty":"reward"),description:example?.description||""};
+  // Like the production proposal, the just-created editor stays in the
+  // creator slot below the button; subsequent drafts unpin it, not reorder it.
+  ui.originY=window.scrollY;rules.push(draft);
+  ui.open=draft.id;ui.chunk="who";ui.pin=draft.id;ui.appearance=false;
+  $("search").value="";$("create-preset").value="";updateExample();
+  // Keep the initiating button in view and focus; the next Tab enters
+  // the newly opened card. No scrollIntoView or navigation.
+  render("add-rule",ui.originY);announce("Added an inactive draft below the create controls.");
+});
+render();
+</script>
+</body>
+</html>

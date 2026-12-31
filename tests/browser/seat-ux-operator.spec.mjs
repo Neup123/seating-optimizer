@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { openAppearance, openChunk, ruleCard } from "./rule-editor-helpers.mjs";
 
 // Evidence is an uncropped page PNG. 1600 CSS pixels * DSF 2 = 3200 device pixels.
 test.use({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 2 });
@@ -51,8 +52,8 @@ async function addRule(page, engine, mechanism, index) {
   await expect(byId(page, "rule-enabled-" + index)).not.toBeChecked();
 }
 
-async function nameRule(page, name) {
-  const input = page.locator(".rule-accordion-body").getByLabel("Name", { exact: true });
+async function nameRule(page, index, name) {
+  const input = (await openAppearance(page,index)).locator(".rule-accordion-body").getByLabel("Name", { exact: true });
   await input.fill(name);
   await input.blur();
 }
@@ -124,6 +125,7 @@ test("operator review: named floors, safe import and draft defaults, real hard r
 
   await byId(page, "nav-rules").click();
   await addRule(page, "inter", "criterion_pairs", 0);
+  await openChunk(page,0,"who");
   await byId(page, "criterion-field").selectOption("clan");
   await expect(byId(page, "criterion-field").locator("option:checked")).toHaveText("Clan");
   await expect(byId(page, "criterion-value")).toHaveValue("null");
@@ -131,41 +133,50 @@ test("operator review: named floors, safe import and draft defaults, real hard r
   await expect(byId(page, "criterion-op").locator("option:checked")).toHaveText(/^is$/i);
   await expect(byId(page, "criterion-op").locator('option[value="!="]')).toHaveText(/is not/i);
   await expect(byId(page, "criterion-op").locator('option[value="in"]')).toHaveText(/one of/i);
-  await expect(page.locator(".rule-accordion-body")).toContainText("More points make this preference count more");
   await screenshot(page, info, "04-any-value-inactive");
+  await openChunk(page,0,"strength");
+  await expect(page.locator(".rule-chunk-panel:visible")).toContainText("More points make this preference count more");
   await byId(page, "rule-enabled-0").check();
 
   await addRule(page, "venue", "locked_assignment", 1);
+  await openChunk(page,1,"who");
   await expect(byId(page, "rule-target")).toHaveValue("");
   await expect(byId(page, "rule-table")).toHaveValue("");
   await expect(byId(page, "rule-target").locator("option:checked")).toHaveText("Choose a family");
   await expect(byId(page, "rule-table").locator("option:checked")).toHaveText("Choose a table");
   await screenshot(page, info, "05-lock-empty-inactive");
   await byId(page, "rule-target").selectOption({ label: "Brooks" });
+  await openChunk(page,1,"where");
   await byId(page, "rule-table").selectOption("T2");
-  await nameRule(page, "Brooks lock");
+  await nameRule(page,1,"Brooks lock");
   await byId(page, "rule-enabled-1").check();
 
   await addRule(page, "venue", "property_need", 2);
+  await openChunk(page,2,"who");
   await expect(byId(page, "criterion-field")).toHaveValue("");
   await expect(byId(page, "rule-property")).toHaveValue("");
   await screenshot(page, info, "06-property-empty-inactive");
   await byId(page, "criterion-field").selectOption("mobility");
   await expect(byId(page, "criterion-field").locator("option:checked")).toHaveText(/mobility|accessibility/i);
   await byId(page, "criterion-value").selectOption(JSON.stringify("wheelchair"));
+  await openChunk(page,2,"where");
   await byId(page, "rule-property").selectOption("accessible");
+  await openChunk(page,2,"strength");
   await byId(page, "rule-mode-2").selectOption("hard");
-  await nameRule(page, "Accessible seating");
+  await nameRule(page,2,"Accessible seating");
   await byId(page, "rule-enabled-2").check();
 
   await addRule(page, "venue", "placement_by_criterion", 3);
+  await openChunk(page,3,"who");
   await byId(page, "criterion-field").selectOption("clan");
   await byId(page, "criterion-value").selectOption(JSON.stringify("Green"));
+  await openChunk(page,3,"strength");
   await byId(page, "rule-mode-3").selectOption("hard");
-  const floorChoice = page.locator(".rule-accordion-body").getByRole("checkbox", { name: TERRACE, exact: true });
+  await openChunk(page,3,"where");
+  const floorChoice = ruleCard(page,3).locator(".rule-accordion-body").getByRole("checkbox", { name: TERRACE, exact: true });
   await expect(floorChoice).not.toBeChecked();
   await floorChoice.check();
-  await nameRule(page, "Green clan on Terrace");
+  await nameRule(page,3,"Green clan on Terrace");
   await byId(page, "rule-enabled-3").check();
 
   const solve = page.waitForResponse(r => r.url().endsWith("/v2/solve") && r.request().method() === "POST");

@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { openChunk, ruleCard } from "./rule-editor-helpers.mjs";
 test.use({deviceScaleFactor: 2});
 
 const shot = (page, info, label) => page.screenshot({
@@ -60,8 +61,11 @@ function together(plan, a, b) {
 }
 async function pair(page, index, left, right, weight) {
   await addRule(page, "inter", "pair_relation");
+  await openChunk(page,index,"who");
   await page.getByLabel("First family", {exact: true}).selectOption({label: left});
+  await openChunk(page,index,"where");
   await page.getByLabel("Second family", {exact: true}).selectOption({label: right});
+  await openChunk(page,index,"strength");
   await page.locator("#rule-weight-" + index).selectOption(String(weight));
   await page.locator("#rule-enabled-" + index).check();
 }
@@ -82,9 +86,9 @@ test("a newly created rule stays inactive across reload and is not scored before
   expect(draft.submitted.rules[0].enabled).toBe(false);
   expect(draft.plan.score_breakdown).toEqual([]);
   await page.locator("#nav-rules").click();
-  const expander=page.locator(".expand-rule").first();
-  if (await expander.getAttribute("aria-expanded")!=="true") await expander.click();
+  await openChunk(page,0,"who");
   await page.getByLabel("First family",{exact:true}).selectOption({label:"Alice"});
+  await openChunk(page,0,"where");
   await page.getByLabel("Second family",{exact:true}).selectOption({label:"Bob"});
   await page.locator("#rule-enabled-0").check();
   await expect(page.locator(".rules-list .pill")).toHaveText("1 active · 0 inactive");
@@ -104,6 +108,7 @@ test("authored rules compete, changing a weight changes real seating without sel
   // The second rule uses a criterion rather than another named together
   // rule, which may legitimately form an oversized adjacent-table cluster.
   await addRule(page,"inter","criterion_pairs");
+  await openChunk(page,1,"who");
   await page.locator("#criterion-field").selectOption("language");
   await page.locator("#criterion-value").selectOption("null");
   await page.locator("#rule-enabled-1").check();
@@ -120,9 +125,7 @@ test("authored rules compete, changing a weight changes real seating without sel
   await expect(page.locator(".rule-result-points")).toHaveCount(2);
   await shot(page,info,"03-rule-effects");
 
-  const firstRow = page.locator(".rule-accordion").first();
-  const expanded = firstRow.locator(".expand-rule");
-  if (await expanded.getAttribute("aria-expanded") !== "true") await expanded.click();
+  await openChunk(page,0,"strength");
   await page.locator("#rule-weight-0").selectOption("1");
   const second = await optimize(page);
   expect(together(second.plan,"Alice","Bob")).toBe(false);
@@ -133,9 +136,7 @@ test("authored rules compete, changing a weight changes real seating without sel
   await page.reload();
   await page.locator("#nav-rules").click();
   await expect(page.locator(".rule-accordion")).toHaveCount(2);
-  const saved = page.locator(".rule-accordion").first();
-  if (await saved.locator(".expand-rule").getAttribute("aria-expanded") !== "true")
-    await saved.locator(".expand-rule").click();
+  await openChunk(page,0,"strength");
   await expect(page.locator("#rule-weight-0")).toHaveValue("1");
   expect(errors).toEqual([]);
 });
@@ -151,10 +152,12 @@ test("mobile rule editor supports explicit composing and prioritizing without ho
   await expect(page.locator("#new-rule-engine")).toHaveValue("table");
   await expect(page.locator("#new-rule-engine option:checked")).toHaveText("Table composition");
   await expect(page.locator("#new-rule-mechanism")).toHaveValue("table_pattern");
-  await expect(page.locator(".rule-accordion").nth(1).locator(".badge")).toHaveText("Table composition");
+  await expect(ruleCard(page,1).locator(".badge")).toHaveText("Table composition");
   await shot(page,info,"05-mobile-new-rule-inactive");
+  await openChunk(page,1,"where");
   await page.getByRole("button",{name:"Add table condition"}).click();
   await expect(page.getByText("Table fact",{exact:true})).toHaveCount(2);
+  await openChunk(page,1,"strength");
   await page.locator("#rule-weight-1").selectOption("5");
   await page.locator("#rule-enabled-1").check();
   await expect(page.locator("#notice")).toHaveText("Enabled Table occupancy pattern.");
@@ -181,8 +184,10 @@ test("criterion polarity is authored per rule and changes actual scoring", async
   await page.setViewportSize({width:1600,height:1000});
   await setup(page);
   await addRule(page,"inter","criterion_pairs");
+  await openChunk(page,0,"who");
   await page.locator("#criterion-field").selectOption("language");
   await page.locator("#criterion-value").selectOption("null");
+  await openChunk(page,0,"strength");
   await page.locator("#rule-polarity-0").selectOption("reward");
   await page.locator("#rule-enabled-0").check();
   const rewarded = await optimize(page);
@@ -190,21 +195,20 @@ test("criterion polarity is authored per rule and changes actual scoring", async
   expect(rewarded.plan.score_breakdown.map(r=>r.points)).toEqual([10]);
 
   await page.locator("#nav-rules").click();
-  const first = page.locator(".rule-accordion").first();
-  if (await first.locator(".expand-rule").getAttribute("aria-expanded") !== "true")
-    await first.locator(".expand-rule").click();
+  await openChunk(page,0,"strength");
   await page.locator("#rule-polarity-0").selectOption("penalty");
   const penalized = await optimize(page);
   expect(together(penalized.plan,"Alice","Cara")).toBe(true);
   expect(penalized.plan.score_breakdown.map(r=>r.points)).toEqual([0]);
 
   await page.locator("#nav-rules").click();
-  if (await first.locator(".expand-rule").getAttribute("aria-expanded") !== "true")
-    await first.locator(".expand-rule").click();
+  await openChunk(page,0,"strength");
   await page.locator("#duplicate-rule-0").click();
   await expect(page.locator(".rule-accordion")).toHaveCount(2);
   await expect(page.locator("#rule-enabled-1")).not.toBeChecked();
+  await openChunk(page,1,"strength");
   await expect(page.locator("#rule-polarity-1")).toHaveValue("penalty");
+  await openChunk(page,1,"who");
   await expect(page.locator("#criterion-value")).toHaveValue("null");
   await shot(page,info,"07-criterion-copy");
 });

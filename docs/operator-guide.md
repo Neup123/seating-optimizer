@@ -29,19 +29,27 @@ event. Table capacities and the integrity of registered parties remain enforced;
 the software does not invent preferences for you.
 
 1. Open **Rules**, choose **Applies to** and **Rule type**, and add a rule.
-   For a table occupancy pattern, choose **Table composition**. New rules
-   are inactive drafts. Choose the field, family, table, floor or property
-   when a rule calls for it; the planner does not choose for you.
-   Placement attributes can target a floor or a table and require or avoid
-   a chosen property. Use a typed guest or family criterion, including
-   numeric family age/size conditions and custom text-tag conditions.
-   Comma-separated text guest attributes keep multiple known values in the
-   same field. Suggested condition presets are inactive drafts, not automatic
-   seating decisions.
-2. Expand the rule to edit its name, optional description, scope, condition, targets and effect.
-   Optional background color and icon are presentation only. Choose automatic
-   appearance (derived from the rule scope/type) or a named palette/icon option.
-   Appearance does not affect a rule's mode, weight, eligibility or score.
+   You can start from an example or a custom rule. For a table occupancy
+   pattern, choose **Table composition**. The new editor opens beside the
+   create controls on the same page. Every new rule starts as an inactive
+   draft, including examples. The planner does not choose a family, place
+   or property for you when the rule needs an explicit choice.
+2. Each rule shows its current sentence and whether it is active. Choose
+   **Edit** to open it in place. The sentence stays visible and updates with
+   your choices. The headers summarize all three parts; open just one to edit:
+   - **Who**: the people, family or other group the condition applies to.
+     Criteria can use family age, family size or imported/custom attributes.
+     A comma-separated text field keeps multiple known values.
+   - **Where or with whom**: target floors, tables, properties or another
+     family, as the rule type permits. A place can require or avoid a tag.
+   - **Strength & look**: requirements, points or ranking as applicable.
+     Expand appearance for name, description, color or icon. These labels
+     do not affect mode, weight, eligibility or score.
+
+   Where shown, counts are matches in the loaded data, not assigned seats
+   or a predicted score. Changes are saved in place; **Done** closes the
+   editor and returns to the same rule. Opening, editing or closing a rule
+   does not switch it on.
    A new criterion starts at **Any known value**, not the first imported value.
    Choose an imported or custom value to narrow it. Some comparisons require
    a value before you can enable the rule. For table patterns,
