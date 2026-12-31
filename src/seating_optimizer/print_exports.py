@@ -18,7 +18,7 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 
 from .models import FloorLayout, Model, Plan, TableDrawing, VenueLayout
-from .display import party_header, party_lines, party_totals
+from .display import floor_name, party_header, party_lines, party_totals
 
 
 class SvgFloorPage(Model):
@@ -84,7 +84,7 @@ def render_floor_svg(plan: Plan) -> SvgFloorBundle:
             f'width="{floor.width:g}" height="{floor.height:g}" '
             f'viewBox="0 0 {floor.width:g} {floor.height:g}" '
             f'data-zone-id="{escape(floor.zone_id, quote=True)}">',
-            f'<title>Floor {escape(floor.zone_id)} — session {escape(plan.session_id)}</title>',
+            f'<title>Floor {escape(floor_name(plan, floor.zone_id))} — session {escape(plan.session_id)}</title>',
             f'<rect width="{floor.width:g}" height="{floor.height:g}" fill="white"/>',
         ]
         for (x1, y1), (x2, y2) in floor.room_markers:
@@ -156,7 +156,7 @@ def render_floor_pdf(plan: Plan) -> bytes:
         party_header(assignment, totals)
         for assignment in plan.assignments
     ] + [table.table_id for table in plan.tables]
-    _check_pdf_text(labels, font_name)
+    _check_pdf_text(labels + [floor_name(plan, floor.zone_id) for floor in layout.floors], font_name)
     output = BytesIO()
     doc = canvas.Canvas(output, pageCompression=1)
     margin = 36
@@ -164,7 +164,7 @@ def render_floor_pdf(plan: Plan) -> bytes:
         doc.setPageSize((floor.width + 2 * margin, floor.height + 2 * margin + 24))
         doc.setTitle(f"Seating floor maps — {plan.session_id}")
         doc.setFont(font_name, 13)
-        doc.drawString(margin, floor.height + margin + 22, f"Floor: {floor.zone_id} — {plan.session_id}")
+        doc.drawString(margin, floor.height + margin + 22, f"Floor: {floor_name(plan, floor.zone_id)} — {plan.session_id}")
         doc.saveState()
         doc.setStrokeColorRGB(0.39, 0.45, 0.55)
         doc.setLineWidth(1.5)
@@ -214,7 +214,7 @@ def render_table_cards_pdf(plan: Plan, *, cards_per_page: int = 1) -> bytes:
     font = _pdf_font()
     totals = party_totals(plan)
     all_labels = [line for a in plan.assignments for line in party_lines(a, totals)]
-    _check_pdf_text(all_labels, font)
+    _check_pdf_text(all_labels + [floor_name(plan, table.zone_id) for table in plan.tables], font)
     cards = defaultdict(list)
     for group in plan.assignments:
         cards[group.table_id].append(group)
@@ -234,7 +234,7 @@ def render_table_cards_pdf(plan: Plan, *, cards_per_page: int = 1) -> bytes:
             doc.drawCentredString(width / 2, height - 43, f"Table {table.table_id}")
             doc.setFont(font, 12)
             doc.drawCentredString(width / 2, height - 59,
-                                  f"Zone {table.zone_id} | {table.occupied}/{table.capacity} chairs")
+                                  f"Zone {floor_name(plan, table.zone_id)} | {table.occupied}/{table.capacity} chairs")
             groups = cards[table.table_id]
             entries = [line for group in groups for line in party_lines(group, totals)]
             if not entries:
@@ -290,7 +290,7 @@ def render_table_cards_pdf(plan: Plan, *, cards_per_page: int = 1) -> bytes:
             doc.drawCentredString(center_x, cell_height - 39, f"Table {table.table_id}")
             doc.setFont(font, 12 if cards_per_page == 2 else 11)
             doc.drawCentredString(center_x, cell_height - 56,
-                                  f"Zone {table.zone_id} | {table.occupied}/{table.capacity} chairs")
+                                  f"Zone {floor_name(plan, table.zone_id)} | {table.occupied}/{table.capacity} chairs")
             groups = cards[table.table_id]
             entries = [line for group in groups for line in party_lines(group, totals)]
             if not entries:

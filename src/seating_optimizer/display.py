@@ -8,6 +8,11 @@ from .models import Assignment, NotSeatedGroup, Plan
 _SYNTHETIC = re.compile(r"^(.+) \(([1-9][0-9]*)/([1-9][0-9]*)\)$")
 
 
+def floor_name(plan: Plan, zone_id: str) -> str:
+    """Prefer the solved floor label; old plans retain the stable ID fallback."""
+    return plan.zone_names.get(zone_id, "").strip() or zone_id
+
+
 def synthetic_party_name(names: list[str]) -> str | None:
     """Recognize the importer's generated (k/N) names, including split subsets."""
     if not names:

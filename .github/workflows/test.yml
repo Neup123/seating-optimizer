@@ -21,6 +21,8 @@ jobs:
         python-version: ["3.11", "3.12"]
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: "${{ github.event.pull_request.head.sha || github.sha }}"
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
@@ -34,6 +36,8 @@ jobs:
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: "${{ github.event.pull_request.head.sha || github.sha }}"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -48,7 +52,7 @@ jobs:
         run: npm run test:ui
       - name: Install Chromium for true end-to-end tests
         run: npx playwright install --with-deps chromium
-      - name: Run 120-guest browser golden test against live FastAPI
+      - name: Run browser acceptance against live FastAPI
         run: npm run test:browser
       - name: Record screenshot inventory and verify review captures
         if: always()
@@ -60,6 +64,7 @@ jobs:
           root.mkdir(exist_ok=True)
           rows = ["path\twidth\theight"]
           review = set()
+          seat_ux = set()
           for image in sorted(root.rglob("*.png")):
               with image.open("rb") as stream:
                   header = stream.read(24)
@@ -70,12 +75,31 @@ jobs:
               if image.parent.name.startswith("event230-"):
                   assert width >= 1600, f"Review capture too narrow: {image}"
                   review.add(image.name)
+              if image.parent.name.startswith("seat-ux-operator-"):
+                  assert width == 3200 and height >= 2000, f"Expected uncropped 1600+px DSF 2 capture: {image}"
+                  seat_ux.add(image.name)
+                  print(rows[-1])
           (root / "screenshot-inventory.tsv").write_text("\n".join(rows) + "\n")
           required = {f"{device}-{surface}.png"
                       for device in ("desktop", "mobile")
                       for surface in ("03-duplicate-rule", "10-print-cards")}
           assert required <= review, f"Missing review captures: {required - review}"
+          seat_ux_required = {
+              "01-import-labels-blocked.png", "02-empty-floor-guidance.png", "03-map-new-tables.png",
+              "04-any-value-inactive.png", "05-lock-empty-inactive.png", "06-property-empty-inactive.png",
+              "07-tables-real-floor-names.png", "08-plan-map-navigation.png",
+              "09-people-hard-reasons.png", "10-per-table-pages-preview.png",
+          }
+          assert seat_ux_required <= seat_ux, f"Missing seating UX captures: {seat_ux_required - seat_ux}"
           PY
+      - name: Preserve seating UX review screenshots for Motke
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: seating-ux-review-${{ github.run_id }}
+          path: test-results/seat-ux-operator-*/*.png
+          if-no-files-found: warn
+          retention-days: 14
       - name: Preserve Phase 3 browser screenshots and traces
         if: always()
         uses: actions/upload-artifact@v4

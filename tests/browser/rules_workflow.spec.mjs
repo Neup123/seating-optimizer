@@ -18,6 +18,8 @@ async function setup(page) {
     name: "rule-lab.csv", mimeType: "text/csv",
     buffer: Buffer.from("Guest Name,Party Size,Language\nAlice,1,English\nBob,1,Greek\nCara,1,English\nDan,1,Greek\n")
   });
+  await page.locator("#preview-mapping").click();
+  await expect(page.locator("#notice")).toContainText("Preview confirmed.");
   await page.locator("#import-guests").click();
   await expect(page.locator("#notice")).toContainText("Imported 4 guests");
   await page.locator("#nav-map").click();
@@ -80,6 +82,10 @@ test("a newly created rule stays inactive across reload and is not scored before
   expect(draft.submitted.rules[0].enabled).toBe(false);
   expect(draft.plan.score_breakdown).toEqual([]);
   await page.locator("#nav-rules").click();
+  const expander=page.locator(".expand-rule").first();
+  if (await expander.getAttribute("aria-expanded")!=="true") await expander.click();
+  await page.getByLabel("First family",{exact:true}).selectOption({label:"Alice"});
+  await page.getByLabel("Second family",{exact:true}).selectOption({label:"Bob"});
   await page.locator("#rule-enabled-0").check();
   await expect(page.locator(".rules-list .pill")).toHaveText("1 active · 0 inactive");
   await expect(page.locator("#notice")).toHaveText("Enabled Place two families together / apart.");

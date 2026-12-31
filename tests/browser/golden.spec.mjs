@@ -8,6 +8,8 @@ async function upload(page,filename,contents) {
     name:filename,mimeType:"text/csv",buffer:Buffer.from(contents)
   });
   await expect(page.locator("#import-guests")).toBeVisible();
+  await page.locator("#preview-mapping").click();
+  await expect(page.locator("#notice")).toContainText("Preview confirmed.");
   await page.locator("#import-guests").click();
   await expect(page.locator("#notice")).toContainText("Imported ");
 }
@@ -50,6 +52,8 @@ test("golden 120 guest registrations: v2 criteria, API solve, selection, print a
   await expect(page.locator("#map-mobility")).toHaveValue("attribute.mobility");
   await expect(page.locator(".criterion-ready").first()).toBeVisible();
   await shot(page,info,"02-import-mapping");
+  await page.locator("#preview-mapping").click();
+  await expect(page.locator("#notice")).toContainText("Preview confirmed.");
   await page.locator("#import-guests").click();
   await expect(page.locator("#notice")).toContainText("Imported 120 guests");
   await expect(page.locator(".pill").first()).toContainText("120 guests");
@@ -90,6 +94,7 @@ test("golden 120 guest registrations: v2 criteria, API solve, selection, print a
   await page.locator("#criterion-field").selectOption("mobility");
   await page.locator("#criterion-value").selectOption(JSON.stringify("wheelchair"));
   await page.locator("#rule-mode-0").selectOption("hard");
+  await page.getByRole("group",{name:"Allowed floors"}).locator('input[value="ground"]').check();
   await page.locator("#rule-enabled-0").check();
   await expect(page.locator(".rule-accordion")).toHaveCount(1);
   const criterionControls=await Promise.all(["#criterion-field","#criterion-op","#criterion-value"]
@@ -197,6 +202,8 @@ test("mapping preview preserves external column targets and rejects unsafe impor
   await expect(page.locator("#map-side")).toHaveValue("");
   await expect(page.locator("#map-meal")).toHaveValue("");
   await shot(page,info,"17-import-extra-columns");
+  await page.locator("#preview-mapping").click();
+  await expect(page.locator("#notice")).toContainText("Preview confirmed.");
   await page.locator("#import-guests").click();
   await expect(page.locator("#notice")).toContainText("Imported 2 guests");
   await page.locator("#new-session").click();
@@ -294,7 +301,8 @@ test("rule property preferences share venue vocabulary and solve through v2 only
   await choose(page,"venue","property_need");
   await page.locator("#criterion-field").selectOption("mobility");
   await page.locator("#criterion-value").selectOption(JSON.stringify("wheelchair"));
-  await expect(page.locator("#rule-property")).toHaveValue("accessible");
+  await expect(page.locator("#rule-property")).toHaveValue("");
+  await page.locator("#rule-property").selectOption("accessible");
   await page.locator("#rule-weight-0").selectOption("25");
   await page.locator("#rule-enabled-0").check();
   await page.locator("#nav-plan").click();
@@ -358,6 +366,8 @@ test("U38/F3: mobile venue, rules and plan use focused panes with aligned contro
   });
   await expect(page.locator("#guest-file-trigger")).toBeVisible();
   await expect(page.locator("#import-guests")).toBeVisible();
+  await page.locator("#preview-mapping").click();
+  await expect(page.locator("#notice")).toContainText("Preview confirmed.");
   await page.locator("#import-guests").click();
   await expect(page.locator("#notice")).toContainText("Imported 2 guests");
   await page.locator("#nav-map").click();
@@ -439,7 +449,7 @@ test("F1/U14: restored 43-guest v2 session exposes named +6 plan breakdown",asyn
   await page.addInitScript(value=>localStorage.setItem("seating-optimizer:session:v2",JSON.stringify(value)),session);
   await page.goto("/");
   await expect(page.locator(".score-breakdown")).toContainText("+6 points");
-  await expect(page.locator(".score-breakdown")).toContainText("language is Hebrew");
+  await expect(page.locator(".score-breakdown")).toContainText("Language is Hebrew");
   await expect(page.locator(".score-breakdown")).not.toContainText("Unnamed consideration");
   await page.locator('.plan-entry button[title="Details"]').first().click();
   await expect(page.locator(".plan-details")).toContainText("Plan-wide scoring");

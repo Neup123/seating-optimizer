@@ -1,10 +1,16 @@
 /* Phase 3: an API-driven visual client, with no seating or rule evaluation. */
-import { renderPlanWorkspace } from "./plan-workspace.js";
+import { floorDisplayName, renderPlanWorkspace } from "./plan-workspace.js";
 import { tableFitsRoom, appendRoomMarkers } from "./room-outline.js";
 import { renderGenericRules, tablePropertyVocabulary, displayRuleName, describeRuleEffect, ruleCounts, SPLIT_TERM_LABELS } from "./v2-rules.js";
 const SVG_NS = "http://www.w3.org/2000/svg";
 const SCREENS = [["import", "Guest import"], ["rules", "Rules"], ["map", "Venue map"], ["plan", "Seating plan"]];
 const LIST_VIEWS = new Set(["people", "people-floor", "groups", "groups-table", "not-seated"]);
+const PRINT_DOCUMENTS = [
+  ["people", "People list"], ["people-floor", "People by floor"],
+  ["groups", "Table list"], ["groups-table", "Per-table pages"],
+  ["not-seated", "Not seated in main room"],
+  ["floor", "Floor maps PDF"], ["cards", "Table cards PDF"]
+];
 const SESSION_KEY = "seating-optimizer:session:v2";
 const LEGACY_SESSION_KEY = "seating-optimizer:session:v1";
 const TEMPLATES_KEY = "seating-optimizer:templates:v2";
@@ -31,9 +37,8 @@ function recentSession(key) {
   return candidate;
 }
 
-/** Scan a predictable row-first grid, checking actual table bounds, not table count.
- * A conservative gap makes each new table independently visible and selectable.
- * Existing manually moved drawings remain the source of geometry truth.
+/** Spread new tables across a centered packing grid before looking for tight fits.
+ * Actual drawings (including manual moves) and the room outline remain authoritative.
  */
 export function nextFreeTablePosition(floor, width, height, gap = 8) {
   const maxX = Math.floor(floor.width - width);
@@ -52,10 +57,30 @@ export function nextFreeTablePosition(floor, width, height, gap = 8) {
     return x < ox + ow + gap && x + width + gap > ox &&
       y < oy + oh + gap && y + height + gap > oy;
   };
-  for (const y of axis(maxY)) for (const x of axis(maxX)) {
-    if (!(floor.tables || []).some(other => overlaps(x, y, other)) &&
-        tableFitsRoom(floor.room_outline, x, y, width, height)) return { x, y };
+  const tables = floor.tables || [];
+  const fits = (x, y) => !tables.some(other => overlaps(x, y, other)) &&
+    tableFitsRoom(floor.room_outline, x, y, width, height);
+  const packingAxis = (max, size) => {
+    const count = Math.min(32, 1 + Math.floor(max / (size + gap)));
+    const step = count > 1 ? Math.max(size + gap, Math.floor((max - 2 * gap) / (count - 1))) : 0;
+    const inset = Math.floor((max - (count - 1) * step) / 2);
+    return Array.from({length: count}, (_, i) => inset + i * step);
+  };
+  let best = null, bestSpacing = -1;
+  for (const y of packingAxis(maxY, height)) for (const x of packingAxis(maxX, width)) {
+    if (!fits(x, y)) continue;
+    if (!tables.length) return { x, y };
+    // Distance normalized by canvas dimensions, so a wide room still reaches
+    // both rows early; a fixed grid does not fragment the remaining slots.
+    let spacing = Infinity;
+    for (const other of tables)
+      spacing = Math.min(spacing, ((x + width / 2 - other.x - other.width / 2) / floor.width) ** 2 +
+        ((y + height / 2 - other.y - other.height / 2) / floor.height) ** 2);
+    if (spacing > bestSpacing) { best = { x, y }; bestSpacing = spacing; }
   }
+  if (best) return best;
+  // Irregular rooms and moved tables may leave a valid non-grid slot.
+  for (const y of axis(maxY)) for (const x of axis(maxX)) if (fits(x, y)) return { x, y };
   return null;
 }
 
@@ -206,12 +231,13 @@ function iconAction(title, kind, callback, className = "secondary icon-button", 
   if (showText) b.append(element("span","",title));
   return b;
 }
-function fileControl(title, input) {
+function fileControl(title, input, visibleLabel = "") {
   // Keep the file input programmable and accessible without native chooser chrome.
   input.classList.add("visually-hidden-file");
   input.setAttribute("aria-label", title);
   const chooser = iconAction(title, "upload", () => input.click(),
     "secondary icon-button", input.id + "-trigger");
+  if (visibleLabel) chooser.append(element("span", "", visibleLabel));
   return append(element("div", "file-picker"), chooser, input);
 }
 function textField(label, value, onChange, options = {}) {
@@ -331,7 +357,7 @@ export function createApp(root, api = createGateway()) {
   function emptySession() {
     return {
       screen: "import", view: "table", viewContent: null, viewError: "",
-      importFile: null, preview: null, mapping: {}, importResult: null, guests: [],
+      importFile: null, preview: null, mapping: {}, confirmedImport: null, importResult: null, guests: [],
       catalog: [], statusCapabilities: null, ruleEngine: "intra", ruleMechanism: "split_term", ruleQuery: "", expandedRuleId: null, rules: [], nextRule: 1,
       zones: [], tables: [], layout: { floors: [] }, focusedFloor: "",
       sessionId: "session-" + Date.now().toString(36), seconds: 5, reviewListMode:"table", advancedSolver: false, solving: false, plan: null, lastGoodPlan: null, planStale: false, pendingNewSession: false, restoredAfterFailure: false, mobileVenuePane: "map", editingRoomOutline: false, roomDraft: null, markerDraft: null, pendingTableRename: {}, cardsPerPage: 1, includeReasons: false, listFields: [],
@@ -600,6 +626,17 @@ export function createApp(root, api = createGateway()) {
     }
     return "/v2/exports/" + (people ? "people-list" : "table-list") + "/html?" + query.toString();
   }
+  function planForExport() {
+    // Older browser snapshots have the venue labels but no solved label map.
+    return {...state.plan, zone_names: {
+      ...Object.fromEntries(state.zones.filter(zone => zone.name?.trim())
+        .map(zone => [zone.id, zone.name.trim()])),
+      ...state.plan?.zone_names
+    }};
+  }
+  function printDocumentLabel() {
+    return PRINT_DOCUMENTS.find(([id]) => id === state.printFormat)?.[1] || "Seating plan";
+  }
   function tableCardsEndpoint() {
     return "/v2/exports/table-cards/pdf" +
       (state.cardsPerPage === 1 ? "" : "?cards_per_page=" + state.cardsPerPage);
@@ -663,7 +700,8 @@ export function createApp(root, api = createGateway()) {
       element("span", "pill", state.rules.length + " rules · " + ruleCounts(state.rules)));
     header.append(text, stats);
     main.append(header);
-    const newButton = action("＋", requestNewSession, "quiet small icon-button", "new-session");
+    const newButton = action(state.screen === "import" ? "New session" : "＋", requestNewSession,
+      state.screen === "import" ? "quiet small" : "quiet small icon-button", "new-session");
     newButton.title = "Start a new empty session";
     newButton.setAttribute("aria-label", newButton.title);
     main.append(row(newButton, element("span", "save-state", state.storageWarning
@@ -704,25 +742,46 @@ export function createApp(root, api = createGateway()) {
   }
 
   function renderImport() {
+    const blocked = message => {
+      state.retryAction = null;
+      announce(message, true);
+    };
+    const importStep = task => working
+      ? blocked("An import step is still running. Wait for it to finish.")
+      : attempt(task);
+    const changeMapping = (header, target) => {
+      state.mapping = { ...state.mapping };
+      if (target) state.mapping[header] = target;
+      else delete state.mapping[header];
+      state.confirmedImport = null;
+      render();
+    };
     const area = element("div", "form-measure import-flow");
     const form = card("Guest registrations");
     const file = document.createElement("input");
     file.type = "file"; file.id = "guest-file"; file.accept = ".csv,.xlsx";
-    file.addEventListener("change", async () => attempt(async () => {
-      const selected = file.files && file.files[0];
+    file.addEventListener("change", () => {
+      const selected = file.files?.[0];
       if (!selected) return;
-      const base64 = await encodeFile(selected);
-      const uploaded = { filename: selected.name, content_base64: base64 };
-      const preview = await api.post("/v1/import/preview", uploaded);
-      state.importFile = uploaded;
-      state.preview = preview;
-      state.mapping = { ...preview.mapping };
-      state.importResult = null;
-      state.guests = [];
-      invalidate();
-      announce("Header preview loaded. Review the mapping and import the guests.");
-    }));
-    form.append(fileControl("Choose guest list spreadsheet (CSV or XLSX)", file));
+      const version = inputVersion;
+      return importStep(async () => {
+        if (inputVersion !== version) return;
+        state.confirmedImport = null;
+        const base64 = await encodeFile(selected);
+        if (inputVersion !== version) return;
+        const uploaded = { filename: selected.name, content_base64: base64 };
+        const preview = await api.post("/v1/import/preview", uploaded);
+        if (inputVersion !== version) return;
+        state.importFile = uploaded;
+        state.preview = preview;
+        state.mapping = { ...preview.mapping };
+        state.importResult = null;
+        state.guests = [];
+        invalidate();
+        announce("Header preview loaded. Review and confirm the mapping before importing.");
+      });
+    });
+    form.append(fileControl("Choose guest list spreadsheet (CSV or XLSX)", file, "Choose guest file"));
     if (state.importFile) form.append(element("p", "muted", "Selected: " + state.importFile.filename));
     area.append(form);
     const privacy = element("section", "privacy-controls");
@@ -739,7 +798,10 @@ export function createApp(root, api = createGateway()) {
     if (!state.preview) return area;
 
     const mappingCard = card("Map columns");
-    mappingCard.append(element("span", "draft-status", "Draft mapping · Saved locally"));
+    const confirmed = () => Boolean(state.confirmedImport &&
+      state.confirmedImport.file === state.importFile && state.confirmedImport.mapping === state.mapping);
+    mappingCard.append(element("span", "draft-status", confirmed()
+      ? "Preview confirmed" : "Draft mapping · Confirm before import"));
     const choices = [["", "Unmapped (preserve as attribute)"],
       ["name", "Guest / registration name"], ["size", "Party size"],
        ["lap_infants", "Infants on lap (no chair)"],
@@ -766,15 +828,12 @@ export function createApp(root, api = createGateway()) {
       const selected = choices.some(choice => choice[0] === value) ? value :
                        value.startsWith("attribute.") ? "custom" : "";
       const sel = selectField("Mapping for " + header, choices, selected, next => {
-        if (next === "custom") state.mapping[header] = "attribute.custom";
-        else if (!next) delete state.mapping[header];
-        else state.mapping[header] = next;
-        render();
+        changeMapping(header, next === "custom" ? "attribute.custom" : next);
       }, { id: "map-" + header.replace(/[^a-z0-9]+/gi, "-").toLowerCase() });
       cell.append(sel);
       if (selected === "custom") {
         const custom = textField("Attribute key", value.startsWith("attribute.") ?
-          value.slice(10) : "", next => { state.mapping[header] = "attribute." + next; render(); }, {
+          value.slice(10) : "", next => changeMapping(header, "attribute." + next), {
           id: "custom-" + header.replace(/[^a-z0-9]+/gi, "-").toLowerCase()
         });
         cell.append(custom);
@@ -785,25 +844,64 @@ export function createApp(root, api = createGateway()) {
     table.append(body); sheet.append(table); mappingCard.append(sheet);
     // The API rejects duplicate targets; surface the conflict at selection time
     // instead of letting a zero-guest response be the first indication.
-    const mappedSources = new Map();
-    for (const header of state.preview.headers) {
-      const target = state.mapping[header];
-      if (!target) continue;
-      mappedSources.set(target, [...(mappedSources.get(target) || []), header]);
-    }
-    const duplicateMappings = [...mappedSources].filter(([, sources]) => sources.length > 1);
+    const duplicatesForMapping = () => {
+      const mappedSources = new Map();
+      for (const header of state.preview?.headers || []) {
+        const target = state.mapping[header];
+        if (!target) continue;
+        mappedSources.set(target, [...(mappedSources.get(target) || []), header]);
+      }
+      return [...mappedSources].filter(([, sources]) => sources.length > 1);
+    };
+    const duplicateMappings = duplicatesForMapping();
     for (const [target, sources] of duplicateMappings) {
       mappingCard.append(element("p", "problem warning",
         "Multiple columns mapped to " + target + ": " + sources.join(", ") +
         ". Choose a different target before importing."));
     }
-    const buttons = row(iconAction("Review corrected mapping", "check", () => attempt(async () => {
-      if (!state.importFile?.content_base64) throw Error("Re-select the spreadsheet to review its mapping.");
-      state.preview = await api.post("/v1/import/preview", { ...state.importFile, mapping: state.mapping, header_aliases: {} });
-      announce("Mapping checked by the API. Review any row-level issues below.");
-    }), "secondary icon-button", "preview-mapping"), iconAction("Import guests", "upload", () => attempt(async () => {
-      if (!state.importFile?.content_base64) throw Error("Re-select the spreadsheet to import guests again.");
-      const result = await api.post("/v1/import", { ...state.importFile, mapping: state.mapping, header_aliases: {} });
+    const validationIssue = () => {
+      if (duplicatesForMapping().length) return "Resolve the duplicate column mappings before importing.";
+      const targets = new Set(Object.values(state.mapping));
+      if (!targets.has("name")) return "Map a column to Guest / registration name before importing.";
+      if (!targets.has("size")) return "Map a column to Party size before importing.";
+      return "";
+    };
+    const preflight = importing => {
+      if (!state.importFile?.content_base64)
+        return importing ? "Choose the guest file again to import guests." :
+          "Choose the guest file again to confirm its preview.";
+      const issue = validationIssue();
+      if (issue) return "Import blocked: " + issue;
+      if (importing && !confirmed()) return "Confirm the preview before importing.";
+      return "";
+    };
+    const mappingStep = (importing, task) => {
+      const problem = preflight(importing);
+      if (problem) return blocked(problem);
+      return importStep(async () => {
+        // Retry uses this same guarded task; never import a changed mapping.
+        const retryProblem = preflight(importing);
+        if (retryProblem) return blocked(retryProblem);
+        await task();
+      });
+    };
+    const buttons = row(iconAction("Confirm preview", "check", () => mappingStep(false, async () => {
+      const file = state.importFile, mapping = state.mapping;
+      state.confirmedImport = null;
+      const preview = await api.post("/v1/import/preview", { ...file, mapping, header_aliases: {} });
+      if (file !== state.importFile || mapping !== state.mapping)
+        return blocked("The mapping changed. Confirm the latest preview before importing.");
+      state.preview = preview;
+      state.importResult = null;
+      if (preview.issues?.some(item => item.severity === "error"))
+        return blocked("Import blocked: fix the errors in the preview, then confirm it again.");
+      state.confirmedImport = { file, mapping };
+      announce("Preview confirmed. You can now import the guests.");
+    }), "secondary action-with-icon", "preview-mapping", true), iconAction("Import guests", "upload", () => mappingStep(true, async () => {
+      const file = state.importFile, mapping = state.mapping;
+      const result = await api.post("/v1/import", { ...file, mapping, header_aliases: {} });
+      if (file !== state.importFile || mapping !== state.mapping)
+        return blocked("The mapping changed. Confirm the latest preview before importing.");
       state.importResult = result;
       if (result.issues.some(i => i.severity === "error")) {
         state.guests = [];
@@ -813,6 +911,7 @@ export function createApp(root, api = createGateway()) {
         state.guests = result.guests;
         // Keep the mapping and file name but not raw base64 source data in localStorage.
         if (state.importFile) state.importFile = { filename: state.importFile.filename };
+        state.confirmedImport = null;
         invalidate();
         const currentTargets=new Set(result.guests.flatMap(g=>[g.id,g.group_id || "guest:"+g.id,g.name]));
         const staleRules=state.rules.filter(rule=>{
@@ -835,8 +934,7 @@ export function createApp(root, api = createGateway()) {
             staleInstructions.length + " manual direction(s) refer to missing registrations. Rebind them before solving." : ""),
           Boolean(staleRules.length || staleInstructions.length));
       }
-    }), "primary icon-button", "import-guests"));
-    buttons.querySelector("#import-guests").disabled = duplicateMappings.length > 0;
+    }), "primary action-with-icon", "import-guests", true));
     mappingCard.append(buttons);
     area.append(mappingCard);
     if (state.preview.issues?.length || state.importResult?.issues?.length) {
@@ -919,7 +1017,16 @@ export function createApp(root, api = createGateway()) {
     const hidden = document.createElement("input");
     hidden.type="hidden"; hidden.id=id; hidden.value=selected.join(", ");
     const list = element("div", "property-options");
-    const choices = [...new Set([...tablePropertyVocabulary(state.tables),...selected])].sort();
+    const byKey = new Map();
+    for (const tag of [...selected, ...tablePropertyVocabulary(state.tables)]) {
+      const key = tag.toLocaleLowerCase();
+      if (!byKey.has(key)) byKey.set(key, tag);
+    }
+    const known = [...byKey.values()];
+    // Present the ordinary configurable tag even in a new empty venue.
+    // Preserve the spelling from older templates; properties are case-insensitive.
+    const accessible = known.find(tag => tag.toLocaleLowerCase() === "accessible") || "accessible";
+    const choices = [accessible, ...known.filter(tag => tag !== accessible).sort()];
     const valueSet = new Set(selected);
     const changed = () => {
       hidden.value=[...valueSet].join(", ");
@@ -933,24 +1040,36 @@ export function createApp(root, api = createGateway()) {
         if(check.checked)valueSet.add(property);else valueSet.delete(property);
         changed();
       });
-      tag.append(check,element("span","",property));list.append(tag);
+      if (property === accessible) check.id = id + "-accessible";
+      tag.append(check,element("span","",property === accessible ? "Accessible" : property));list.append(tag);
     }
     const newTag=document.createElement("input");
     newTag.type="text";newTag.placeholder="New table property";
     newTag.setAttribute("aria-label","New table property");
     const add=action("+",()=>{
       const next=newTag.value.trim();
-      if(!next||next.includes(","))return;
-      if(!valueSet.has(next)) {valueSet.add(next);changed();}
-      newTag.value="";
-      if (!choices.includes(next)) {
+      if (!next || next.includes(",")) {
+        newTag.setCustomValidity("Enter one table property without commas.");
+        newTag.reportValidity();
+        return;
+      }
+      const existing = choices.find(value => value.toLocaleLowerCase() === next.toLocaleLowerCase());
+      if (existing) {
+        const check = list.querySelectorAll("input")[choices.indexOf(existing)];
+        if (!check.checked) { check.checked = true; check.dispatchEvent(new window.Event("change")); }
+      } else {
+        valueSet.add(next);
+        choices.push(next);
         const option=element("label","check-inline");
         const check=document.createElement("input");check.type="checkbox";check.checked=true;
         check.addEventListener("change",()=>{if(check.checked)valueSet.add(next);else valueSet.delete(next);changed();});
         option.append(check,element("span","",next));list.append(option);
+        changed();
       }
+      newTag.value="";
     },"quiet small icon-button");
     add.title="Add table property";add.setAttribute("aria-label",add.title);
+    newTag.addEventListener("input", () => newTag.setCustomValidity(""));
     newTag.addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();add.click();}});
     block.append(hidden,list,row(newTag,add));
     return block;
@@ -1102,13 +1221,29 @@ export function createApp(root, api = createGateway()) {
     floorForm.classList.add("form-measure");
     const addFloor = element("form", "grid three");
     addFloor.id = "floor-form";
+    addFloor.noValidate = true; // Keep actionable, persistent errors in this form.
+    const floorHelp = element("p", "muted", "Map units set the drawing size and proportions, not the room's physical measurements.");
+    floorHelp.id = "floor-dimensions-help";
+    const floorError = element("p", "problem");
+    floorError.id = "floor-form-error";
+    floorError.setAttribute("role", "alert");
+    floorError.hidden = true;
     const inputs = {};
-    [["name", "Floor name", "Ground floor"],
-     ["width", "Canvas width", "700"], ["height", "Canvas height", "450"]].forEach(([key,label,placeholder]) => {
+    [["name", "Floor name", "e.g. Ground floor"],
+     ["width", "Canvas width (map units)", "700"], ["height", "Canvas height (map units)", "450"]].forEach(([key,label,example]) => {
       const input = document.createElement("input");
-      input.name = key; input.placeholder = placeholder; input.required = true;
-      input.type = key === "width" || key === "height" ? "number" : "text";
-      if (input.type === "number") { input.min = "1"; input.value = placeholder; }
+      input.name = key; input.required = true;
+      input.setAttribute("aria-errormessage", floorError.id);
+      input.type = key === "name" ? "text" : "number";
+      if (key === "name") input.placeholder = example;
+      else {
+        input.min = "1"; input.max = "10000"; input.step = "any"; input.value = example;
+        input.setAttribute("aria-describedby", floorHelp.id);
+      }
+      input.addEventListener("input", () => {
+        floorError.hidden = true;
+        for (const field of Object.values(inputs)) field.removeAttribute("aria-invalid");
+      });
       inputs[key] = input;
       addFloor.append(append(element("label"), element("span", "", label), input));
     });
@@ -1118,18 +1253,27 @@ export function createApp(root, api = createGateway()) {
     addFloor.append(submit);
     addFloor.addEventListener("submit", event => {
       event.preventDefault();
+      const fail = (field, message) => {
+        floorError.textContent = message;
+        floorError.hidden = false;
+        field.setAttribute("aria-invalid", "true");
+        field.focus();
+      };
+      const name = inputs.name.value.trim();
+      if (!name) return fail(inputs.name, "Enter a floor name, then choose Create floor.");
+      const width = safeNumber(inputs.width.value), height = safeNumber(inputs.height.value);
+      if (!(width >= 1 && width <= 10000)) return fail(inputs.width, "Enter a canvas width from 1 to 10,000 map units.");
+      if (!(height >= 1 && height <= 10000)) return fail(inputs.height, "Enter a canvas height from 1 to 10,000 map units.");
       let sequence = state.zones.length + 1;
       while (state.zones.some(zone => zone.id === "floor-" + sequence)) sequence++;
       const id = "floor-" + sequence;
-      const width = safeNumber(inputs.width.value), height = safeNumber(inputs.height.value);
-      if (!(width > 0 && height > 0)) return announce("Floor dimensions must be positive.", true);
-      state.zones.push({ id, name: inputs.name.value.trim() || id });
+      state.zones.push({ id, name });
       state.layout.floors.push({ zone_id: id, width, height, tables: [] });
       state.focusedFloor = id;
       state.editingRoomOutline=false; state.roomDraft=null; state.markerDraft=null;
-      invalidate(); announce("Floor " + id + " added.");
+      invalidate(); announce("Added floor: " + name + ".");
     });
-    floorForm.append(addFloor); area.append(floorForm);
+    floorForm.append(floorHelp, addFloor, floorError); area.append(floorForm);
 
     if (!state.layout.floors.length) {
       area.append(element("div", "empty", "No floors yet. Create one or import structured layout files."));
@@ -1152,8 +1296,13 @@ export function createApp(root, api = createGateway()) {
     mobileTabs.setAttribute("role", "group");
     mobileTabs.setAttribute("aria-label", "Venue editor section");
     for (const [mode, title] of [["map", "Map"], ["tables", "Table settings"]]) {
-      const tab = action(title, () => { state.mobileVenuePane = mode; render(); },
-        "secondary small", "venue-mobile-" + mode);
+      const tab = action(title, () => {
+        state.mobileVenuePane = mode; render();
+        if (mode === "tables" && state.focusedTableId) {
+          const selected = root.querySelector(".table-row-details[open] .table-editor");
+          selected?.scrollIntoView?.({ block: "nearest" });
+        }
+      }, "secondary small", "venue-mobile-" + mode);
       tab.setAttribute("aria-pressed", String((state.mobileVenuePane || "map") === mode));
       tab.title = "Show venue " + (mode === "map" ? "map" : "table settings");
       mobileTabs.append(tab);
@@ -1262,15 +1411,15 @@ export function createApp(root, api = createGateway()) {
     const idInput = textField("Table ID", "T" + nextId, () => {}, { id: "new-table-id", required: true });
     const capacityInput = textField("Chair count", "10", () => {}, { id: "new-table-capacity", type: "number", min: 1, step: 1 });
     const shapeInput = selectField("Shape", ["rectangle", "ellipse", "circle"], "rectangle", () => {}, { id: "new-table-shape" });
-    const propertyInput = propertyControl("Table properties", [], "new-table-properties");
+    const propertyInput = propertyControl("Table attributes", [], "new-table-properties");
     const priorityLabel = element("label", "priority-checkbox");
     const priorityInput = document.createElement("input");
     priorityInput.type = "checkbox"; priorityInput.id = "new-table-small-priority";
     priorityLabel.append(priorityInput, element("span", "", "Priority for couples and singles (soft)"));
     const tableAdvanced = element("details", "table-advanced");
     tableAdvanced.append(element("summary", "", "Shape and preferences"),
-      shapeInput, propertyInput, priorityLabel);
-    tableForm.append(grid(idInput, capacityInput), tableAdvanced);
+      shapeInput, priorityLabel);
+    tableForm.append(grid(idInput, capacityInput), propertyInput, tableAdvanced);
     const create = element("button", "secondary small", "＋ Add table");
     create.type = "submit"; create.id = "add-table";
     create.title = "Add table to floor"; create.setAttribute("aria-label", create.title);
@@ -1285,8 +1434,8 @@ export function createApp(root, api = createGateway()) {
       catch (error) { return announce(error.message, true); }
       if (!id || state.tables.some(t => t.id === id)) return announce("Each table requires a unique ID.", true);
       if (!Number.isInteger(capacity) || capacity < 1) return announce("Chair capacity must be a positive integer.", true);
-      const width = Math.min(160, layout.width / 2);
-      const height = shape === "circle" ? width : Math.min(125, layout.height / 2);
+      const width = Math.min(160, layout.width * 0.42, shape === "circle" ? layout.height * 0.42 : Infinity);
+      const height = shape === "circle" ? width : Math.min(125, layout.height * 0.42);
       const place = nextFreeTablePosition(layout, width, height);
       if (!place) return announce("No non-overlapping space for this table. Move or resize an existing table, or enlarge the floor.", true);
       const { x, y } = place;
@@ -1366,8 +1515,8 @@ export function createApp(root, api = createGateway()) {
       }
       fields.append(selectField("Shape", ["rectangle", "ellipse", "circle"], drawing.shape,
         () => {}, { id: "table-" + drawing.table_id + "-shape" }));
-      editor.append(fields, propertyControl("Table properties",
-        table?.properties || drawing.properties || [], "table-" + drawing.table_id + "-properties"));
+      editor.append(propertyControl("Table attributes",
+        table?.properties || drawing.properties || [], "table-" + drawing.table_id + "-properties"), fields);
       const priorityLabel = element("label", "priority-checkbox");
       const priorityInput = document.createElement("input");
       priorityInput.type = "checkbox";
@@ -1465,7 +1614,8 @@ export function createApp(root, api = createGateway()) {
       heading.append(
         element("strong", "", table?.name || drawing.table_id),
         element("span", "muted", drawing.table_id + " · " +
-          (table?.capacity ?? "Set chairs") + " chairs · " + drawing.shape)
+          (table?.capacity ?? "Set chairs") + " chairs · " + drawing.shape +
+          ((table?.properties || []).some(property => property.toLocaleLowerCase() === "accessible") ? " · Accessible" : ""))
       );
       compact.append(heading, editor);
       heading.addEventListener("click", () => {
@@ -1484,7 +1634,8 @@ export function createApp(root, api = createGateway()) {
     const svg = document.createElementNS(SVG_NS, "svg");
     svg.setAttribute("viewBox", "0 0 " + floor.width + " " + floor.height);
     svg.setAttribute("role", "img");
-    svg.setAttribute("aria-label", "Interactive table layout for " + floor.zone_id);
+    svg.setAttribute("aria-label", "Interactive table layout for " +
+      (state.zones.find(zone => zone.id === floor.zone_id)?.name?.trim() || floor.zone_id));
     svg.id = "map-editor-svg";
     const bg = document.createElementNS(SVG_NS, "rect");
     bg.setAttribute("width", String(floor.width)); bg.setAttribute("height", String(floor.height));
@@ -1994,7 +2145,9 @@ export function createApp(root, api = createGateway()) {
         const stored = card("Saved manual directions", "These remain mandatory when seating is re-optimized.");
         for (const instruction of state.manualInstructions) {
           stored.append(row(element("span", "", instruction.group_id + " · " + instruction.action +
-            (instruction.place_id ? " · " + instruction.place_type + " " + instruction.place_id : "")),
+            (instruction.place_id ? " · " + instruction.place_type + " " +
+              (instruction.place_type === "table" ? instruction.place_id :
+                floorDisplayName(state.lastGoodPlan, instruction.place_id, state.zones)) : "")),
           action("Remove", () => {
             state.manualInstructions = state.manualInstructions.filter(item => item.id !== instruction.id);
             render();
@@ -2019,7 +2172,7 @@ export function createApp(root, api = createGateway()) {
       }
       const frame = element("iframe", "print-preview list-preview");
       frame.id = "list-preview";
-      frame.title = "Print preview of " + state.printFormat;
+      frame.title = "Print preview: " + printDocumentLabel();
       frame.srcdoc = state.viewContent;
       content.append(frame);
       content.append(row(
@@ -2203,21 +2356,19 @@ export function createApp(root, api = createGateway()) {
     mapMode.setAttribute("role","tab");
     mapMode.setAttribute("aria-selected",String(state.view==="floor"));
     tabs.append(listMode,mapMode);review.append(tabs);
-    if (listSelected) {
-      const format = element("div","list-modes");format.setAttribute("role","group");
-      format.setAttribute("aria-label","List grouping");
-      for (const [mode,title,icon] of [["table","Tables","tables"],["people","People","people"]]) {
-        const b=iconAction(title,icon,()=>loadView(mode),"quiet small","view-"+mode,true);
-        b.setAttribute("aria-selected",String(state.view===mode));format.append(b);
-      }
-      review.append(format);
+    const format = element("div","list-modes");format.setAttribute("role","group");
+    format.setAttribute("aria-label","List grouping");
+    for (const [mode,title,icon] of [["table","Tables","tables"],["people","People","people"]]) {
+      const b=iconAction(title,icon,()=>loadView(mode),"quiet small","view-"+mode,true);
+      b.setAttribute("aria-selected",String(state.view===mode));format.append(b);
     }
+    review.append(format);
     const exports = element("fieldset","export-cluster");
     exports.append(element("legend","","Exports"));
     const printButton=iconAction("Print and PDF","printer",()=>loadView("print"),
       "quiet small icon-button","view-print");
     const exportButton=iconAction("Download plan JSON","download",()=>attempt(async()=>{
-      const result = await api.post("/v2/exports/json",state.plan);
+      const result = await api.post("/v2/exports/json", planForExport());
       downloadBlob(JSON.stringify(result,null,2),"seating-plan.json","application/json");
     }),"quiet small icon-button","download-json");
     exports.append(printButton,exportButton);
@@ -2226,12 +2377,7 @@ export function createApp(root, api = createGateway()) {
     if (state.viewError) views.append(element("p", "problem", state.viewError));
     if (state.view === "print") {
 
-      views.append(selectField("Document", [
-        ["people", "People list"], ["people-floor", "People by floor"],
-        ["groups", "Table list"], ["groups-table", "Per-table pages"],
-        ["not-seated", "Not seated in main room"],
-        ["floor", "Floor maps PDF"], ["cards", "Table cards PDF"]
-      ], state.printFormat, value => {
+      views.append(selectField("Document", PRINT_DOCUMENTS, state.printFormat, value => {
         state.printFormat = value;
         state.includeReasons = false;
         loadView("print");
@@ -2285,7 +2431,7 @@ export function createApp(root, api = createGateway()) {
         if (viewObjectUrl) {
           const frame = element("iframe", "print-preview");
           frame.id = state.printFormat === "cards" ? "cards-preview" : "floor-preview";
-          frame.title = "Printable " + state.printFormat + " PDF";
+          frame.title = "Print preview: " + printDocumentLabel();
           frame.src = viewObjectUrl;
           views.append(frame);
           views.append(row(
@@ -2298,7 +2444,7 @@ export function createApp(root, api = createGateway()) {
             action("Download PDF", () => attempt(async () => {
               const endpoint = state.printFormat === "floor"
                 ? "/v2/exports/floor-map/pdf" : tableCardsEndpoint();
-              const blob = await api.post(endpoint, state.plan, "blob");
+              const blob = await api.post(endpoint, planForExport(), "blob");
               downloadBlob(blob, state.printFormat === "floor" ? "floor-maps.pdf" : "table-cards.pdf",
                 "application/pdf");
             }), "secondary", state.printFormat === "cards" ? "download-cards" : "download-floor-pdf")
@@ -2336,7 +2482,7 @@ export function createApp(root, api = createGateway()) {
     const body = element("tbody");
     (plan.tables || []).forEach(t => {
       const r = element("tr");
-      [t.table_id, t.zone_id, t.occupied, t.capacity, t.empty_seats].forEach(x => r.append(element("td", "", x)));
+      [t.table_id, floorDisplayName(plan, t.zone_id, state.zones), t.occupied, t.capacity, t.empty_seats].forEach(x => r.append(element("td", "", x)));
       body.append(r);
     });
     table.append(body); tableWrap.append(table); compromises.append(tableWrap); area.append(compromises);
@@ -2360,8 +2506,7 @@ export function createApp(root, api = createGateway()) {
               (Math.abs(Number(a.points || 0)) === 1 ? " point" : " points"))));
       const ul = document.createElement("ul");
       (a.reasons || []).forEach(r => ul.append(element("li", "",
-        ruleDisplay(r.rule_id) + ": " + r.description +
-        " (" + Number(r.points).toFixed(2) + " pts)")));
+        r.description + (Number(r.points) ? " (" + Number(r.points).toFixed(2) + " pts)" : ""))));
       part.append(ul); list.append(part);
     });
     reasons.append(list); area.append(reasons);
@@ -2385,7 +2530,7 @@ export function createApp(root, api = createGateway()) {
         const format = state.printFormat;
         if (LIST_VIEWS.has(format)) {
           const endpoint = listEndpoint(format);
-          const result = await api.post(endpoint, state.plan, "text");
+          const result = await api.post(endpoint, planForExport(), "text");
           if (request !== viewRequest) return;
           if (endpoint !== listEndpoint(format)) return loadView("print");
           state.viewContent = result;
@@ -2393,13 +2538,13 @@ export function createApp(root, api = createGateway()) {
         } else {
           const density = state.cardsPerPage;
           const endpoint = format === "floor" ? "/v2/exports/floor-map/pdf" : tableCardsEndpoint();
-          const blob = await api.post(endpoint, state.plan, "blob");
+          const blob = await api.post(endpoint, planForExport(), "blob");
           if (request !== viewRequest || (format === "cards" && density !== state.cardsPerPage)) return;
           if (typeof URL.createObjectURL !== "function") throw Error("PDF preview unavailable in this browser.");
           viewObjectUrl = URL.createObjectURL(blob);
         }
       } else if (view === "json") {
-        const json = await api.post("/v2/exports/json", state.plan);
+        const json = await api.post("/v2/exports/json", planForExport());
         if (request !== viewRequest) return;
         state.viewContent = json;
       }

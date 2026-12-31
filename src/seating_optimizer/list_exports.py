@@ -9,7 +9,8 @@ from html import escape
 from typing import Literal
 
 from .models import Assignment, Plan
-from .display import assignment_name, party_header, party_totals, visible_member_names
+from .display import (assignment_name, counted, floor_name, party_header, party_totals,
+                      synthetic_party_name, visible_member_names)
 
 
 def _text(value: str) -> str:
@@ -91,7 +92,7 @@ def render_people_list_html(
             raise ValueError(f"Guest IDs and names differ for group {entry.group_id}")
     floors = list(dict.fromkeys(table.zone_id for table in plan.tables))
     grouped = [(None, "All floors", plan.assignments)] if group_by == "combined" else [
-        (zone, f"Floor / room: {zone}",
+        (zone, f"Floor / room: {floor_name(plan, zone)}",
          [entry for entry in plan.assignments if table_zones[entry.table_id] == zone])
         for zone in floors
     ]
@@ -115,7 +116,7 @@ def render_people_list_html(
                 rows.append(
                     f'<tr data-group-id="{_text(entry.group_id)}" data-table-id="{_text(entry.table_id)}">'
                     f'<td>—</td><td>—</td><td>{_text(_group_label(entry, totals))}</td>'
-                    f'<td>{_text(entry.table_id)}</td><td>{_text(table_zones[entry.table_id])}</td>'
+                    f'<td>{_text(entry.table_id)}</td><td>{_text(floor_name(plan, table_zones[entry.table_id]))}</td>'
                     + cells + (f"<td>{_reasons(entry)}</td>" if include_reasons else "") + "</tr>"
                 )
                 continue
@@ -127,14 +128,15 @@ def render_people_list_html(
                     f'<td>{_text(guest_name)}</td><td>{_text(guest_id)}</td>'
                     f'<td>{_text(_group_label(entry, totals)) if index == 0 else "—"}</td>'
                     f'<td>{_text(entry.table_id)}</td>'
-                    f'<td>{_text(table_zones[entry.table_id])}</td>'
+                    f'<td>{_text(floor_name(plan, table_zones[entry.table_id]))}</td>'
                     + "".join(f"<td>{_text(_field_value(guest_attrs, field))}</td>" for field in selected)
                     + (f"<td>{_reasons(entry)}</td>" if include_reasons else "") + "</tr>"
                 )
         sections.append(f'<section class="print-group {"split" if group_by == "floor" else ""}"{attrs}>'
                         f'<h2>{_text(heading)}</h2><table><thead><tr>{cols}</tr></thead>'
                         f'<tbody>{"".join(rows)}</tbody></table></section>')
-    return _document("People list", plan.session_id, sections, group_by == "floor")
+    return _document("People by floor" if group_by == "floor" else "People list",
+                     plan.session_id, sections, group_by == "floor")
 
 
 def render_table_list_html(
@@ -171,13 +173,20 @@ def render_table_list_html(
             entries = [entry for entry in plan.assignments if entry.table_id == table.table_id]
             if not entries:
                 rows.append(f'<tr class="empty" data-table-id="{_text(table.table_id)}">'
-                            f'<td>{_text(table.table_id)}</td><td>{_text(table.zone_id)}</td>'
+                            f'<td>{_text(table.table_id)}</td><td>{_text(floor_name(plan, table.zone_id))}</td>'
                             f'<td colspan="{2 + len(selected) + int(include_reasons)}">No assigned groups</td></tr>')
             for entry in entries:
+                # Registration-only imports have a real count, not individual names.
+                # A genuinely named single guest can also be the party label; show
+                # their name here instead of treating it as missing.
+                names = [] if synthetic_party_name(entry.guest_names) else [
+                    (guest_id, name) for guest_id, name in zip(entry.guest_ids, entry.guest_names)
+                    if name.strip()
+                ]
                 people = ", ".join(
                     f'<span class="person" data-guest-id="{_text(guest_id)}">{_text(name)}</span>'
-                    for guest_id, name in zip(entry.guest_ids, entry.guest_names)
-                ) if visible_member_names(entry) else "—"
+                    for guest_id, name in names
+                ) or counted(len(entry.guest_ids), "registered guest")
                 guest_attrs = entry.guest_attributes or [{} for _ in entry.guest_ids]
                 cells = "".join(
                     f"<td>{_text(' / '.join(dict.fromkeys(_field_value(attrs, field) for attrs in guest_attrs)))}</td>"
@@ -185,14 +194,15 @@ def render_table_list_html(
                 )
                 rows.append(
                     f'<tr data-group-id="{_text(entry.group_id)}" data-table-id="{_text(table.table_id)}">'
-                    f'<td>{_text(table.table_id)}</td><td>{_text(table.zone_id)}</td>'
+                    f'<td>{_text(table.table_id)}</td><td>{_text(floor_name(plan, table.zone_id))}</td>'
                     f'<td>{_text(_group_label(entry, totals))}</td><td>{people}</td>'
                     + cells + (f"<td>{_reasons(entry)}</td>" if include_reasons else "") + "</tr>"
                 )
         sections.append(f'<section class="print-group {"split" if group_by == "table" else ""}"{attrs}>'
                         f'<h2>{_text(heading)}</h2><table><thead><tr>{cols}</tr></thead>'
                         f'<tbody>{"".join(rows)}</tbody></table></section>')
-    return _document("Table list", plan.session_id, sections, group_by == "table")
+    return _document("Per-table pages" if group_by == "table" else "Table list",
+                     plan.session_id, sections, group_by == "table")
 
 
 

@@ -10,7 +10,7 @@ Keep an original copy of the registration CSV/XLSX outside the browser. Each row
 
 1. Open **Guest import**; choose a CSV/XLSX file. Review the preview's detected source column mappings and sample values.
 2. Correct mappings for the registered name, party size, optional group name/ID and free-form attributes. Keep stable IDs where the source supports them; do not confuse ID with the visible name.
-3. Run the import. If row errors appear, correct the source or mappings and re-import; successful imports include the validated guest list.
+3. Click **Confirm preview**, then **Import guests**. Changing a mapping requires a fresh confirmation. If row errors appear, correct the source or mappings and confirm again; failed imports do not silently accept rows.
 4. Inspect totals and party names before adding rules.
 
 ## 2. Venue map
@@ -30,10 +30,12 @@ the software does not invent preferences for you.
 
 1. Open **Rules**, choose **Applies to** and **Rule type**, and add a rule.
    For a table occupancy pattern, choose **Table composition**. New rules
-   are inactive drafts so a suggested field, family or table is never applied
-   without your approval.
+   are inactive drafts. Choose the field, family, table, floor or property
+   when a rule calls for it; the planner does not choose for you.
 2. Expand the rule to edit its name, scope, condition, targets and effect.
-   Choose actual imported values or explicit custom values. For table patterns,
+   A new criterion starts at **Any known value**, not the first imported value.
+   Choose an imported or custom value to narrow it. Some comparisons require
+   a value before you can enable the rule. For table patterns,
    add multiple conditions to require them together (AND).
 3. Choose a **hard** requirement only when no plan violating it is acceptable.
    For a soft rule, choose its available reward/penalty direction and relative

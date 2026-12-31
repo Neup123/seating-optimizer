@@ -2,7 +2,7 @@
 
 ## Common setup
 
-Open **Venue map**, create or select the floor, and click **Add table to floor**. The form starts with a proposed unused ID (editable) and ten chairs; the shape and scoring preferences are under **Shape and preferences**. New tables are assigned a non-overlapping location automatically, including within an optional room polygon. If no free position can fit their full footprint, adjust the layout rather than allowing an overlapping/out-of-room table.
+Open **Venue map**, enter a floor name and create it, or select an existing floor. Canvas width and height are drawing units, not physical measurements. Click **Add table to floor**. The form proposes an unused ID and ten chairs. **Accessible** is an unchecked table attribute, not a seating rule; other table attributes can be added there too. Shape and small-party priority stay under **Shape and preferences**. New tables spread across non-overlapping slots automatically, including within an optional room polygon. If no free position can fit their full footprint, adjust the layout rather than allowing an overlapping/out-of-room table.
 
 The table list is compact and searchable. Click a row to expand its editor. **Table name** is a human-facing label shown in the map and table list. Double-click the name or the smaller ID on the map (double-tap on touch), or focus the table then press Enter/F2. Type into the on-map field; Enter, ✓ or leaving the editor saves, Escape or × cancels. An empty name restores the default ID label. Editing this name never changes the stable Table ID used by pins, rules, manual instructions, imports, and exports.
 
