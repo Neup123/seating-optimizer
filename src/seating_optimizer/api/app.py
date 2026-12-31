@@ -24,7 +24,7 @@ from seating_optimizer import (
 from seating_optimizer.importer import ImportResult
 from seating_optimizer.generic_rules import mechanism_catalog
 from seating_optimizer.generic_solver import GenericProblem, GenericPlan, GenericVenueConfiguration
-from seating_optimizer.plan_presentation import add_floor_names
+from seating_optimizer.plan_presentation import add_venue_metadata
 from seating_optimizer.rule_migration import migrate_configuration
 from seating_optimizer.reassignment import ReassignRequest, ReassignResponse, propose_reassignment
 from seating_optimizer.models import ManualInstruction, Model, PLAN_SOLVE_STATUSES, status_capabilities
@@ -320,7 +320,7 @@ def create_app() -> FastAPI:
         try:
             response = propose_reassignment(request)
             for option in response.options:
-                add_floor_names(option.plan, request.problem.zones)
+                add_venue_metadata(option.plan, request.problem)
             return response
         except (KeyError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -485,6 +485,14 @@ def create_app() -> FastAPI:
     @app.get("/assets/app.js", include_in_schema=False)
     def visual_client_script() -> FileResponse:
         return FileResponse(web_dir / "app.js", media_type="text/javascript")
+
+    @app.get("/assets/attribute-vocabulary.js", include_in_schema=False)
+    def visual_attribute_vocabulary_script() -> FileResponse:
+        return FileResponse(web_dir / "attribute-vocabulary.js", media_type="text/javascript")
+
+    @app.get("/assets/rule-visuals.js", include_in_schema=False)
+    def visual_rule_appearance_script() -> FileResponse:
+        return FileResponse(web_dir / "rule-visuals.js", media_type="text/javascript")
 
     @app.get("/assets/plan-selection.js", include_in_schema=False)
     def visual_plan_selection_script() -> FileResponse:

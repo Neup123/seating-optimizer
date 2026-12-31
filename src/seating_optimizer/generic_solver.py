@@ -295,7 +295,8 @@ def _core(problem):
         ].id for g in problem.guests
     }
     score, by_rule = score_fixed_plan(
-        problem.guests, builder.tables, mapping, problem.rules, layout=problem.layout)
+        problem.guests, builder.tables, mapping, problem.rules, layout=problem.layout,
+        zones=problem.zones)
     # A together-linked cluster that cannot fit one table may satisfy a
     # named pair using the legacy connected-adjacent-table exception. The
     # optimized Boolean is the authoritative B1 evaluator for that case.

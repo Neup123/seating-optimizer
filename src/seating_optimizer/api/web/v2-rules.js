@@ -1,6 +1,8 @@
 /* V2 rule editor. The mechanism registry is provided by /v2/rules/catalog.
  * This module only constructs rule data; all validation and scoring belong to the API.
  */
+import { attributeKey, attributeValues, attributeVocabulary, normalizeTags, attachAttributeSuggestions } from "./attribute-vocabulary.js";
+import { rulePresentation, ruleColorOptions, ruleIconOptions, renderRuleIcon, renderScoreBadge, renderScoreLegend, scoreScale, planScoreScale } from "./rule-visuals.js";
 const OPS = ["==", "!=", "<", "<=", ">", ">=", "in"];
 const CATEGORY_NAMES = {intra:"Within a family", inter:"Between people / families",
   table:"Table composition", venue:"Venue & placement", stage:"Priority order"};
@@ -15,32 +17,55 @@ const HARD_POLARITY_LABELS = {reward:"Require matching pairs together",penalty:"
 const MODE_LABELS = {soft:"Weighted preference",hard:"Required",staged:"Ranked placements",mark:"Seating order"};
 const OPERATORS = {"==":"is","!=":"is not","<":"below","<=":"at most",">":"above",">=":"at least","in":"is one of"};
 const FIELD_LABELS = Object.freeze({
-  name:"Guest name", language:"Language", mobility:"Mobility needs", party_size:"Family size",
+  name:"Guest name", party:"Specific family", language:"Language", mobility:"Mobility needs", party_size:"Family size",
   "youngest_age(family)":"Youngest family member’s age",
   "oldest_age(family)":"Oldest family member’s age",
   small_group_priority:"Small-party priority"
 });
 const ANY_VALUE = "Any known value";
 const POINTS_TRADEOFF = "More points make this preference count more; they never override a requirement.";
-function fieldLabel(key) {
-  if (Object.hasOwn(FIELD_LABELS,key)) return FIELD_LABELS[key];
-  const aggregate = /^(min|max|any)\((.+)\)$/.exec(key);
-  if (aggregate) {
-    const labels = {min:"Lowest",max:"Highest",any:"Any family member’s"};
-    return labels[aggregate[1]] + " " + fieldLabel(aggregate[2]).toLocaleLowerCase();
-  }
-  const normalized = key.replace(/([a-z0-9])([A-Z])/g,"$1 $2").replace(/[_-]+/g," ").trim();
+function literalFieldLabel(key) {
+  if(Object.hasOwn(FIELD_LABELS,key))return FIELD_LABELS[key];
+  const normalized=String(key).replace(/([a-z0-9])([A-Z])/g,"$1 $2").replace(/[_-]+/g," ").trim();
   return normalized.charAt(0).toUpperCase()+normalized.slice(1);
 }
-function allowsAnyValue(c) {
-  return c.op==="==" && !c.field?.startsWith("any(");
+function fieldLabel(key) {
+  if (Object.hasOwn(FIELD_LABELS,key)) return FIELD_LABELS[key];
+  const aggregate = /^(min|max|any|any_tag)\(([^\r\n\x00]+)\)$/.exec(key);
+  if (aggregate) {
+    const labels = {min:"Lowest",max:"Highest",any:"Any family member’s",any_tag:"Any family member’s"};
+    // The string inside an aggregate is one exact imported field, not a
+    // recursively parsed rule expression.
+    return labels[aggregate[1]] + " " + literalFieldLabel(aggregate[2]).toLocaleLowerCase();
+  }
+  return literalFieldLabel(key);
 }
-function criterionText(c) {
+
+function allowsAnyValue(c) {
+  return c.op==="==" && c.field!=="party" && !c.field?.startsWith("any(");
+}
+const exactFamily = c => c?.subject==="guest" && c.field==="party" && c.op==="==";
+function criterionText(c,state) {
   if (!c?.field) return "Choose a field";
-  const label=fieldLabel(c.field);
+  if (c.field==="party") {
+    const ids=(Array.isArray(c.value)?c.value:[c.value]).filter(id=>typeof id==="string"&&id);
+    if (!ids.length) return "Choose a family";
+    const names=state?new Map(parties(state.guests)):null;
+    const label=names?ids.map(id=>names.get(id)||"Unavailable family").join(", "):
+      ids.length===1?"Selected family":"Selected families";
+    if(exactFamily(c)) return label;
+    // Keep imported inequality/list predicates visible and literal, rather
+    // than misrepresenting them as a new single-family equality.
+    return "Family "+(OPERATORS[c.op]||"matches")+" "+label;
+  }
+  const tagAggregate=/^any_tag\(([^\r\n\x00]+)\)$/.exec(c.field);
+  const label=tagAggregate?"Recorded family "+literalFieldLabel(tagAggregate[1]).toLocaleLowerCase()+" values":fieldLabel(c.field);
   if (c.value == null) return label + ": " + (allowsAnyValue(c)?ANY_VALUE.toLowerCase():"choose a value");
   const value = Array.isArray(c.value)?(c.value.length?c.value.join(", "):"choose values"):String(c.value);
-  return label + " " + (OPERATORS[c.op] || "matches") + " " + value;
+  // Inequality for a family's tag set means NO recorded member token matches;
+  // do not describe it as some member having a different value.
+  const wording=tagAggregate?({"==":"include","!=":"do not include",in:"include one of"}[c.op]||"match"):(OPERATORS[c.op]||"matches");
+  return label + " " + wording + " " + value;
 }
 export const SPLIT_TERM_LABELS = {
   extra_portions:"Extra table portions",
@@ -56,8 +81,8 @@ const TERM_UNITS = {
   table_pattern:"per table where all conditions match",
   companionship:"per family alone on a floor when other floors are used",
   placement_by_criterion:"per matching guest on a preferred floor",
-  property_need:"per matching guest at a table missing the property",
-  property_fit:"per matching family placed at a table with the property",
+  property_need:"per matching guest at a place that conflicts with the condition",
+  property_fit:"once per matching family if any occupied table satisfies the condition",
   holes_term:"per empty chair at an occupied table"
 };
 function polarities(spec) {
@@ -76,8 +101,8 @@ const LABELS = {
   pair_relation:"Place two families together / apart", criterion_pairs:"Connect matching people",
   table_pattern:"Table occupancy pattern", companionship:"Avoid solitary placement",
   placement_by_criterion:"Place matching guests on floors", tiered_placement:"Placement preference tiers",
-  property_need:"Require / prefer a table property", holes_term:"Avoid empty seats",
-  property_fit:"Reward a matching table property", locked_assignment:"Lock a family to a table",
+  property_need:"Require / prefer a place attribute", holes_term:"Avoid empty seats",
+  property_fit:"Reward a matching place attribute", locked_assignment:"Lock a family to a table",
   priority_mark:"Mark a family's seating priority"
 };
 export function displayRuleName(rule) {
@@ -90,8 +115,9 @@ export function displayRuleName(rule) {
 }
 /** Human explanation for the operator; machine fields stay in advanced diagnostics. */
 export function describeRuleEffect(rule) {
-  if (rule?.description?.trim()) return rule.description.trim();
   if (!rule) return "No saved rule details are available.";
+  if (propertyRule(rule)) return propertySummary(rule) + (rule.description?.trim()?". Note: "+rule.description.trim():".");
+  if (rule.description?.trim()) return rule.description.trim();
   const effect = rule.mode === "hard" ? "Required" :
     rule.mode === "staged" ? "Placement priority" :
     rule.polarity === "penalty" ? "Avoid" : "Prefer";
@@ -102,8 +128,8 @@ export function describeRuleEffect(rule) {
 }
 const NEEDS_CRITERION = new Set(["own_attribute_grouping","criterion_pairs",
   "placement_by_criterion","property_need","property_fit"]);
-const NUMERIC = value => value !== null && value !== "" && value !== undefined &&
-  !Array.isArray(value) && !Number.isNaN(Number(value)) && typeof value !== "boolean";
+const NUMERIC = value => (typeof value === "number" || typeof value === "string" &&
+  /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value.trim())) && Number.isFinite(Number(value));
 const scalar = value => typeof value === "boolean" ? value :
   NUMERIC(value) ? Number(value) : value;
 
@@ -161,47 +187,92 @@ function line(...items) {
 function unique(values) {
   return [...new Set(values.map(value => JSON.stringify(value)))].map(value=>JSON.parse(value));
 }
-export function observedFields(guests) {
-  const columns = new Map();
-  for (const guest of guests || []) {
-    const entries = [["name",guest.name], ...Object.entries(guest.attributes || {})];
-    for (const [key,value] of entries) {
-      if (!columns.has(key)) columns.set(key, []);
-      if (value !== undefined && value !== null && value !== "")
-        columns.get(key).push(value);
-    }
-  }
-  const result = [...columns].map(([field, values]) => ({
-    field, values:unique(values).sort((a,b)=>String(a).localeCompare(String(b))),
-    numeric:values.length > 0 && values.every(NUMERIC)
-  }));
-  result.push({field:"party_size",values:unique(
-    Object.values((guests || []).reduce((acc,g)=>{
-      const id=g.group_id || "guest:"+g.id;
-      acc[id]=(acc[id] || 0)+1; return acc;
-    },{}))),numeric:true});
-  for (const numeric of result.filter(item=>item.numeric && item.field!=="party_size")) {
-    for (const aggregate of ["min","max","any"]) result.push({
-      field:aggregate+"("+numeric.field+")",values:numeric.values.map(scalar),numeric:true,family:true
-    });
-    if (numeric.field==="age") {
-      result.push({field:"youngest_age(family)",values:numeric.values.map(scalar),numeric:true,family:true});
-      result.push({field:"oldest_age(family)",values:numeric.values.map(scalar),numeric:true,family:true});
-    }
+function uniqueAttributeScalars(values) {
+  const seen=new Set(), result=[];
+  for(const value of values) {
+    const key=typeof value==="string"?"text:"+attributeKey(value):JSON.stringify([typeof value,value]);
+    if(!seen.has(key)){seen.add(key);result.push(value);}
   }
   return result;
 }
+export function observedFields(guests) {
+  const columns = new Map();
+  for (const guest of guests || []) {
+    // Canonical built-in names/IDs are literal, not comma-separated tags.
+    const entries = [["name",guest.name], ...Object.entries(guest.attributes || {}).filter(([key])=>!["name","party","party_size"].includes(key))];
+    for (const [key,value] of entries) {
+      if (!columns.has(key)) columns.set(key, []);
+      if (value !== undefined && value !== null && value !== "") columns.get(key).push(value);
+    }
+  }
+  const result = [...columns].map(([field, raws]) => {
+    const isName=field==="name";
+    const values=isName?unique(raws):uniqueAttributeScalars(raws.flatMap(attributeValues));
+    return {field,values:values.sort((a,b)=>String(a).localeCompare(String(b))),
+      // A comma-containing value is not a number merely because its tokens look numeric.
+      numeric:!isName && raws.length>0 && raws.every(value=>NUMERIC(value)&&!(typeof value==="string"&&/^[+-]?0\d+$/.test(value.trim())))};
+  });
+  const sizes=new Map();
+  for(const g of guests||[]){const id=g.group_id||"guest:"+g.id;sizes.set(id,(sizes.get(id)||0)+1);}
+  result.push({field:"party_size",values:unique([...sizes.values()]),numeric:true});
+  for (const source of [...result]) {
+    if (source.field!=="name" && source.field!=="party_size" && source.field.trim()===source.field && !/[\r\n\x00]/.test(source.field)) {
+      result.push({field:"any_tag("+source.field+")",values:source.values,numeric:false,family:true,tagAggregate:true});
+    }
+    if (!source.numeric || source.field==="party_size" || source.field.trim()!==source.field || /[\r\n\x00]/.test(source.field)) continue;
+    for (const aggregate of ["min","max","any"]) result.push({
+      field:aggregate+"("+source.field+")",values:source.values.map(scalar),numeric:true,family:true
+    });
+    if (source.field==="age") {
+      result.push({field:"youngest_age(family)",values:source.values.map(scalar),numeric:true,family:true});
+      result.push({field:"oldest_age(family)",values:source.values.map(scalar),numeric:true,family:true});
+    }
+  }
+  return result.filter(entry=>entry.family || entry.field==="party_size" ||
+    !/^(?:min|max|any|any_tag)\([^\r\n\x00]+\)$/.test(entry.field) && !["youngest_age(family)","oldest_age(family)"].includes(entry.field));
+}
 export function tablePropertyVocabulary(tables) {
-  return [...new Set((tables || []).flatMap(t=>t.properties || []).filter(Boolean))].sort();
+  return normalizeTags((tables || []).flatMap(t=>t.properties || [])).sort();
 }
-function rulePropertyVocabulary(tables, current) {
-  // The small-party marker is a first-class table flag, not an ordinary tag.
-  // Keep the venue editor's shared tag vocabulary unchanged.
-  const values=tablePropertyVocabulary(tables);
-  if ((tables || []).some(t=>t.small_group_priority)) values.push("small_group_priority");
-  if(current) values.push(current);
-  return [...new Set(values)].sort();
+function propertyRule(rule) { return ["property_need","property_fit"].includes(rule?.mechanism); }
+function propertyScope(rule) { return rule.property_scope || "table"; }
+function propertyMatch(rule) { return rule.property_match || "present"; }
+function propertyPredicate(spec) {
+  const available=spec?.property_predicate;
+  const scopes=(Array.isArray(available?.scopes)?available.scopes:["table","floor"]).filter(v=>["table","floor"].includes(v));
+  const matches=(Array.isArray(available?.matches)?available.matches:["present","absent"]).filter(v=>["present","absent"].includes(v));
+  return {scopes,matches,scope:scopes.includes(available?.defaults?.property_scope)?available.defaults.property_scope:scopes.includes("table")?"table":scopes[0],
+    match:matches.includes(available?.defaults?.property_match)?available.defaults.property_match:matches.includes("present")?"present":matches[0]};
 }
+function rulePropertyVocabulary(state, rule, includeCurrent=true) {
+  const scope=propertyScope(rule);
+  const places=scope==="floor"?(state.zones||[]):(state.tables||[]);
+  const values=places.flatMap(place=>place.properties || []).filter(tag=>
+    scope!=="table"||attributeKey(tag)!=="small_group_priority");
+  // The legacy alias means the structural table flag, even if a passive
+  // imported tag has the same spelling (including case variants). Floors use
+  // the ordinary property-list semantics for that same name.
+  if(scope==="table" && places.some(t=>t.small_group_priority===true)) values.push("small_group_priority");
+  if(includeCurrent && rule.property) values.unshift(rule.property);
+  return normalizeTags(values).sort();
+}
+function placePropertyLabel(rule,tag) {
+  return propertyScope(rule)==="table"&&attributeKey(tag)==="small_group_priority"?
+    "Small-party priority (legacy marker)":fieldLabel(tag);
+}
+function propertySummary(rule,state) {
+  const scope=propertyScope(rule), match=propertyMatch(rule);
+  const c=rule.criterion;
+  const actor=exactFamily(c)&&c.value?"Family "+criterionText(c,state):
+    c?.field?(c.subject==="family"||c.field==="party"?"Families where ":"Guests where ")+criterionText(c,state):"Choose who this rule applies to";
+  const place=rule.property?(scope==="floor"?"floors":"tables")+" "+(match==="absent"?"without ":"with ")+placePropertyLabel(rule,rule.property):
+    "choose a "+scope+" property";
+  if(!rule.property || !c?.field || c.field==="party" && !c.value) return actor+" · "+place;
+  if(rule.mode==="hard") return actor+" → must sit "+(scope==="floor"?"on ":"at ")+place;
+  if(rule.mechanism==="property_fit") return actor+" → reward placements "+(scope==="floor"?"on ":"at ")+place;
+  return actor+" → prefer "+place+" (penalize conflicts)";
+}
+
 function parties(guests) {
   const found = new Map();
   for (const guest of guests || []) {
@@ -211,7 +282,14 @@ function parties(guests) {
       found.set(id,family);
     }
   }
-  return [...found].map(([id,name])=>[id,name]);
+  const result=[...found];
+  const counts=new Map(),sequence=new Map();
+  for(const [,name] of result)counts.set(name,(counts.get(name)||0)+1);
+  for(const choice of result)if(counts.get(choice[1])>1){
+    const name=choice[1],index=(sequence.get(name)||0)+1;sequence.set(name,index);
+    choice[1]=name+" (group "+index+")";
+  }
+  return result;
 }
 function makeFamilyCriterion() {
   return {subject:"family",field:"party_size",op:"==",value:null};
@@ -219,11 +297,11 @@ function makeFamilyCriterion() {
 function makeCriterion(scope) {
   return {subject:"guest",field:"",op:"==",value:null,...(scope?{scope}:{})};
 }
-export function createGenericRule(spec, state) {
+export function createGenericRule(spec, state, preset=null) {
   const mechanism=spec.mechanism;
   const mode=spec.modes.includes("soft")?"soft":spec.modes[0];
-  const rule={id:newRuleId(state),name:LABELS[mechanism] || mechanism,
-    description:"",enabled:false,engine:spec.engine,mechanism,mode,
+  let rule={id:newRuleId(state),name:LABELS[mechanism] || mechanism,
+    description:"",color:"auto",icon:"auto",enabled:false,engine:spec.engine,mechanism,mode,
     polarity:mode==="soft"?(polarities(spec)[0] || null):null,
     weight:mode==="soft"?5:null};
   if (mechanism==="split_quality") {
@@ -233,7 +311,7 @@ export function createGenericRule(spec, state) {
   }
   if (NEEDS_CRITERION.has(mechanism)) rule.criterion=makeCriterion(
     mechanism==="criterion_pairs"?"across":mechanism==="own_attribute_grouping"?"within":undefined);
-  if (mechanism==="property_fit") rule.criterion=makeFamilyCriterion();
+  if (mechanism==="property_fit") rule.criterion={subject:"family",field:"",op:"==",value:null};
   if (mechanism==="pair_relation") {
     rule.targets=["",""];
     rule.relation="together";
@@ -246,12 +324,23 @@ export function createGenericRule(spec, state) {
     rule.target="";
     rule.tiers=[{zones:[],tables:[]}];
   }
-  if (mechanism==="property_need" || mechanism==="property_fit") rule.property="";
+  if (propertyRule(rule)) {
+    const predicate=propertyPredicate(spec);
+    rule.property="";rule.property_scope=predicate.scope;rule.property_match=predicate.match;
+  }
   if (mechanism==="locked_assignment") {
     rule.target="";rule.table="";
   }
   if (mechanism==="priority_mark") {
     rule.selector="direct"; rule.target="";rule.grade=1;
+  }
+  if (preset?.rule && typeof preset.rule==="object" && !Array.isArray(preset.rule)) {
+    // Presets are server-owned rule data, copied into a new editable draft.
+    // A catalog example can never enable or reuse an actual event rule ID.
+    const data=JSON.parse(JSON.stringify(preset.rule));
+    const {id:_exampleId,enabled:_exampleActivation,legacy_source:_source,...values}=data;
+    rule={...rule,...values,id:rule.id,engine:spec.engine,mechanism:spec.mechanism,enabled:false};
+    rule.name=(typeof data.name==="string" && data.name.trim()) || preset.label || LABELS[mechanism];
   }
   return rule;
 }
@@ -266,10 +355,9 @@ function summary(rule,state) {
   if (rule.target && rule.selector!=="criterion")
     return partyName(rule.target)+(rule.table?" → "+(state.tables.find(t=>t.id===rule.table)?.name || rule.table):"");
   if (rule.conditions) return rule.conditions.length+" table condition"+(rule.conditions.length===1?"":"s")+" · all must match";
+  if(propertyRule(rule)) return propertySummary(rule,state);
   const parts=[];
-  if (c || NEEDS_CRITERION.has(rule.mechanism)) parts.push(criterionText(c));
-  if (["property_need","property_fit"].includes(rule.mechanism))
-    parts.push(rule.property?"Table property: "+fieldLabel(rule.property):"Choose a table property");
+  if (c || NEEDS_CRITERION.has(rule.mechanism)) parts.push(criterionText(c,state));
   if (rule.mechanism==="placement_by_criterion")
     parts.push(rule.zones?.length?rule.zones.map(id=>state.zones.find(z=>z.id===id)?.name || "Unavailable floor").join(", "):
       "Choose at least one floor");
@@ -278,7 +366,12 @@ function summary(rule,state) {
 }
 function criterionIssue(c, guests) {
   if (!c?.field?.trim()) return "Choose a criterion field.";
-  if (!guests.length) return "Import guests to choose the criterion.";
+  if (!guests.length) return "Import or add guests to choose the criterion.";
+  if(c.field==="party") {
+    const selected=c.op==="in"&&Array.isArray(c.value)?c.value:[c.value];
+    const current=new Set(parties(guests).map(([id])=>id));
+    return selected.length&&selected.every(id=>typeof id==="string"&&id&&current.has(id))?"":"Choose existing families.";
+  }
   if (c.op==="in" && !c.value?.length) return "Select at least one criterion value.";
   if (c.value == null && !allowsAnyValue(c)) return "Choose a criterion value for this comparison.";
   return "";
@@ -310,66 +403,111 @@ function incompleteRule(rule,state,spec) {
   }
   if (rule.mechanism==="pair_relation" && (!rule.targets?.[0] || !rule.targets?.[1] || rule.targets[0]===rule.targets[1]))
     return "Choose two different families.";
-  if (["property_need","property_fit"].includes(rule.mechanism) && !rule.property) return "Choose a table property.";
+  if (propertyRule(rule)) {
+    const predicate=propertyPredicate(spec),scope=propertyScope(rule),match=propertyMatch(rule);
+    if(!predicate.scopes.includes(scope)||!predicate.matches.includes(match)) return "Choose a valid place and attribute condition.";
+    if(!rule.property?.trim()) return "Choose a "+scope+" property.";
+  }
   if (rule.mechanism==="placement_by_criterion" && !rule.zones?.length) return "Select at least one floor.";
   if (rule.mechanism==="locked_assignment" && (!rule.target || !rule.table)) return "Choose a family and table.";
   if (rule.mechanism==="tiered_placement" && (!rule.target || !rule.tiers?.length || rule.tiers.some(t=>!t.zones?.length && !t.tables?.length)))
     return "Choose a family and at least one location in every tier.";
   if (rule.mechanism==="priority_mark" && rule.selector==="direct" && !rule.target) return "Choose a family.";
   if ((rule.mechanism==="property_fit" || rule.mechanism==="priority_mark" && rule.selector==="criterion") &&
-      rule.criterion?.subject!=="family") return "Select a family criterion, such as party size.";
+      rule.criterion?.subject!=="family" && !(rule.mechanism==="property_fit" && rule.criterion?.field==="party"))
+    return "Select a family criterion, such as party size or any member's attribute.";
 
   return "";
 }
-function valuePicker(criterion, field, changed, key) {
+function valuePicker(criterion, field, changed, key, state) {
   const values=field?.values || [];
-  const available=unique(values.map(scalar));
+  const party=field?.field==="party";
+  const literal=party||field?.field==="name";
+  const familyNames=party?new Map(parties(state.guests)):null;
+  const display=value=>familyNames?(familyNames.get(value)||"Unavailable family"):String(value);
+  const dedupe=literal?unique:uniqueAttributeScalars;
+  // Numeric-looking imported text remains a text token for equality and
+  // membership. Convert only a numeric aggregate, an ordered comparison, or
+  // values already stored as numbers. '001' must not become the same label as '1'.
+  const numericValue=Boolean(field?.numeric && (field.family||criterion.field==="party_size"||["<","<=",">",">="].includes(criterion.op)||values.length>0&&values.every(v=>typeof v==="number")) ||
+    field?.tagAggregate&&values.length>0&&values.every(v=>typeof v==="number"));
+  const available=dedupe(numericValue?values.map(scalar):values);
+  const bool=available.length>0&&available.every(value=>typeof value==="boolean");
+  const equal=(a,b)=>!literal && typeof a==="string" && typeof b==="string"?
+    attributeKey(a)===attributeKey(b):JSON.stringify(a)===JSON.stringify(b);
+  const suggested=(field?.numeric||bool||literal)?available:
+    dedupe([...available,...attributeVocabulary(state)]);
+  const convert=raw=>{
+    const clean=raw.trim();
+    if(!clean)return [];
+    if(numericValue) return NUMERIC(clean)?[Number(clean)]:[];
+    if(bool) return ["true","false"].includes(clean.toLowerCase())?[clean.toLowerCase()==="true"]:[];
+    // The full built-in guest name is a literal, not a tag expression.
+    return literal?[clean]:normalizeTags(clean);
+  };
+  const customInput=(label,current,onChange)=>{
+    const input=node("input");input.type=numericValue?"number":"text";
+    input.id=key+"-custom";input.value=String(current??"");
+    input.setAttribute("aria-label",label);
+    input.addEventListener("change",()=>onChange(input.value));
+    const list=attachAttributeSuggestions(input,key+"-suggestions",suggested);
+    return {input,holder:labelled(label,input),list};
+  };
   if (criterion.op==="in") {
     const chosen=Array.isArray(criterion.value)?criterion.value:[];
     const holder=node("fieldset","value-set");
     holder.append(node("legend","","Values"));
-    if (!available.length) holder.append(node("span","muted","Import guest data or add a custom value"));
-    for (const value of unique([...available, ...chosen])) {
+    const feedback=node("p","problem");feedback.hidden=true;feedback.setAttribute("role","status");
+    if (!available.length) holder.append(node("span","muted","Add guest attributes or type custom values"));
+    for (const value of dedupe([...available, ...chosen])) {
       const label=node("label","check-inline");
-      const box=node("input");box.type="checkbox";box.checked=chosen.some(v=>String(v)===String(value));
+      const box=node("input");box.type="checkbox";box.checked=chosen.some(v=>equal(v,value));
       box.addEventListener("change",()=>{
-        const next=box.checked?[...chosen,value]:chosen.filter(v=>String(v)!==String(value));
-        if(next.length) changed("value",next);
-        else {box.checked=true;}
+        const next=box.checked?dedupe([...chosen,value]):chosen.filter(v=>!equal(v,value));
+        if(new Set(next.map(v=>typeof v)).size>1){
+          box.checked=false;feedback.textContent="Select values of the same kind (text, number or true/false).";feedback.hidden=false;return;
+        }
+        changed("value",next);
       });
-      label.append(box,node("span","",String(value)));holder.append(label);
+      label.append(box,node("span","",display(value)));holder.append(label);
     }
+    if(party) return holder;
     const advanced=node("details","advanced-value");
-    advanced.append(node("summary","","Add custom value"));
-    const custom=node("input");custom.type=field?.numeric?"number":"text";
-    custom.setAttribute("aria-label","New custom criterion value");
-    advanced.append(line(custom,button("+","Add custom criterion value",()=>{
-      const raw=custom.value.trim();
-      if(!raw) return;
-      const next=field?.numeric?Number(raw):raw;
-      if(field?.numeric && !Number.isFinite(next)) return;
-      changed("value",unique([...chosen,next]));
-    },"icon-button")));
+    advanced.append(node("summary","","Choose or add custom values"));
+    const custom=customInput("New custom criterion value","",()=>{});
+    const addition=button("＋ Add","Add custom criterion value",()=>{
+      const next=convert(custom.input.value);
+      const combined=dedupe([...chosen,...next]);
+      const kinds=new Set(combined.map(v=>typeof v));
+      if(!next.length||kinds.size!==1){
+        feedback.textContent="Choose or enter values of the same kind (text, number or true/false).";feedback.hidden=false;return;
+      }
+      changed("value",combined);
+    },"secondary small");
+    // Explicit list remains visible while typing a new comma-separated set.
+    advanced.append(line(custom.holder,addition),custom.list,feedback);
     holder.append(advanced);
     return holder;
   }
-  const options=available.map(v=>[JSON.stringify(v),String(v)]);
+  const options=available.map(v=>[JSON.stringify(v),display(v)]);
   options.unshift(["null",allowsAnyValue(criterion)?ANY_VALUE:"Choose a value"]);
-  // Operators with a strict numeric domain permit an advanced threshold, with explicit marking.
   const threshold=field?.numeric && ["<","<=",">",">="].includes(criterion.op);
   const current=JSON.stringify(criterion.value);
   if (current !== undefined && current !== "null" && !options.some(([v])=>v===current))
-    options.push([current,"Custom: "+String(criterion.value)]);
+    options.push([current,party?display(criterion.value):"Custom: "+String(criterion.value)]);
   const selected=pick("Value",options,current || "null",value=>changed("value",JSON.parse(value)),key);
   const holder=node("div","value-picker");
   holder.append(selected);
+  if(party) return holder;
   const advanced=node("details","advanced-value");
-  advanced.append(node("summary","",threshold?"Advanced threshold":"Add custom value"));
-  advanced.append(edit(threshold?"Numeric threshold":"Custom value",criterion.value,value=>{
-    if (threshold || field?.numeric) {
-      if (NUMERIC(value)) changed("value",Number(value));
-    } else if (value.trim()) changed("value",value.trim());
-  },threshold || field?.numeric?"number":"text"));
+  advanced.append(node("summary","",threshold?"Advanced threshold":"Choose or add custom value"));
+  const feedback=node("p","problem");feedback.hidden=true;feedback.setAttribute("role","status");
+  const custom=customInput(threshold?"Numeric threshold":"Custom value",criterion.value,raw=>{
+    const parsed=convert(raw);
+    if(parsed.length!==1){feedback.textContent="Enter one value for this comparison. Use 'is one of' for multiple values.";feedback.hidden=false;return;}
+    changed("value",parsed[0]);
+  });
+  advanced.append(custom.holder,custom.list,feedback);
   holder.append(advanced);
   return holder;
 }
@@ -377,16 +515,36 @@ function criterionEditor(criterion, state, changed, options={}) {
   const all=observedFields(state.guests);
   const fields=options.guestOnly?all.filter(f=>!f.family && f.field!=="party_size"):
     options.familyOnly?all.filter(f=>f.family||f.field==="party_size"):all;
-  if (criterion.field && !fields.some(f=>f.field===criterion.field))
-    fields.push({field:criterion.field,values:[criterion.value].filter(x=>x!==null),numeric:NUMERIC(criterion.value)});
+  // Retain already-saved party-ID predicates. A new named-family rule still
+  // uses the simpler explicit picker below, never a hidden comparison default.
+  if(criterion.field==="party") fields.push({field:"party",values:parties(state.guests).map(([id])=>id),numeric:false});
+  if (criterion.field && criterion.field!=="party" && !fields.some(f=>f.field===criterion.field))
+    fields.push({field:criterion.field,values:[criterion.value].flat().filter(x=>x!==null),
+      numeric:NUMERIC(criterion.value)&&criterion.subject!=="family" || criterion.field.startsWith("any(") || criterion.field.startsWith("min(") || criterion.field.startsWith("max(")});
   const field=fields.find(f=>f.field===criterion.field);
   const control=node("fieldset","criteria-editor");
   const key=name=>name+(options.idSuffix || "");
   control.append(node("legend","","Criterion"));
+  if(options.allowExactFamily) {
+    const direct=exactFamily(criterion),savedSet=criterion.field==="party"&&!direct;
+    control.append(pick("Who should match",[["attribute","People or families by attribute"],["family","One specific family"],
+      ...(savedSet?[["saved","Saved family comparison"]]:[])],
+      direct?"family":savedSet?"saved":"attribute",value=>{
+        if(value==="saved")return;
+        changed(value==="family"?{subject:"guest",field:"party",op:"==",value:null}:
+          {subject:options.familyOnly?"family":"guest",field:"",op:"==",value:null});
+      },key("criterion-match-mode")));
+    if(direct) {
+      control.append(choose("Family",parties(state.guests),criterion.value,
+        value=>changed({subject:"guest",field:"party",op:"==",value:value||null}),key("criterion-party"),"Choose a family"));
+      control.append(node("p","muted",options.exactFamilyHint||"The rule matches members of that exact family."));
+      return control;
+    }
+  }
   const set=(key,value)=>{const next={...criterion,[key]:value};changed(next);};
   const row=line(choose("Field",fields.map(f=>[f.field,fieldLabel(f.field)]),criterion.field,value=>{
     const selected=fields.find(f=>f.field===value);
-    const updated={subject:selected?.family||value==="party_size"?"family":"guest",
+    const updated={subject:value!=="party"&&(selected?.family||value==="party_size"||options.familyOnly)?"family":"guest",
       field:value,op:"==",value:null};
     if (options.scope && updated.subject==="guest" && criterion.scope) updated.scope=criterion.scope;
     changed(updated);
@@ -395,8 +553,7 @@ function criterionEditor(criterion, state, changed, options={}) {
         const next={...criterion,op:value};
         if(value==="in") next.value=Array.isArray(next.value)?next.value:[next.value].filter(v=>v!==null);
         else if(Array.isArray(next.value)) next.value=next.value[0] ?? null;
-        if (["<","<=",">",">="].includes(value) && !NUMERIC(next.value))
-          next.value=null;
+        if (["<","<=",">",">="].includes(value)) next.value=NUMERIC(next.value)?Number(next.value):null;
         changed(next);
       },key("criterion-op")));
   if (options.scope && criterion.subject==="guest")
@@ -407,21 +564,38 @@ function criterionEditor(criterion, state, changed, options={}) {
         if(value==="all") delete next.scope; else next.scope=value;
         changed(next);
       },key("criterion-scope")));
-  const valueControl=valuePicker(criterion,field,(key,value)=>set(key,value),key("criterion-value"));
+  const valueControl=valuePicker(criterion,field,(key,value)=>set(key,value),key("criterion-value"),state);
   const advancedField=node("details","advanced-value");
-  advancedField.append(node("summary","","Add custom criterion field"));
-  advancedField.append(edit("Attribute key",criterion.field,value=>{
-    const fieldName=value.trim();
-    if (!fieldName) return;
-    changed({...criterion,field:fieldName,subject:options.familyOnly?"family":"guest",value:null,op:"=="});
-  }));
-  // A single scalar value belongs on the same baseline as field and operator.
-  // Multi-value pickers have an independent row for their checkbox series.
+  advancedField.append(node("summary","",options.familyOnly?"Choose or add a family attribute":"Add custom criterion field"));
+  const knownFields=[...new Set((state.guests||[]).flatMap(g=>Object.keys(g.attributes||{})))].sort();
+  const problem=node("p","problem");problem.hidden=true;problem.setAttribute("role","status");
+  const custom=edit("Attribute key",criterion.field?.startsWith("any_tag(")?criterion.field.slice(8,-1):criterion.field,value=>{
+    const typed=value.trim();
+    const matches=knownFields.filter(field=>attributeKey(field)===attributeKey(typed));
+    const fieldName=knownFields.includes(typed)||matches.length!==1?typed:matches[0];
+    if(matches.length>1&&!knownFields.includes(typed)){
+      problem.textContent="Choose the exact spelling of the existing attribute.";problem.hidden=false;return;
+    }
+    if(/[\r\n\x00]/.test(fieldName)||!options.familyOnly&&/^(min|max|any|any_tag)\(.+\)$/.test(fieldName)||["name","party","party_size"].includes(fieldName)){
+      problem.textContent="Enter an attribute field name rather than a built-in rule expression.";problem.hidden=false;return;
+    }
+    changed({...criterion,field:fieldName&&options.familyOnly?"any_tag("+fieldName+")":fieldName,
+      subject:options.familyOnly?"family":"guest",value:null,op:"=="});
+  });
+  const customInput=custom.querySelector("input");customInput.id=key("criterion-custom-field");
+  advancedField.append(custom,attachAttributeSuggestions(customInput,key("criterion-custom-fields"),knownFields),problem);
+  if(options.familyOnly) advancedField.append(node("p","muted","Matches any member of a family with the selected attribute."));
   if (criterion.op === "in") control.append(row,valueControl);
   else { row.append(valueControl); control.append(row); }
-  if(!options.familyOnly) control.append(advancedField);
+  if(criterion.field!=="party")control.append(advancedField);
+  else control.append(node("p","muted","This comparison uses exact family identities, not similar names or attribute values."));
+  if(criterion.field?.startsWith("any_tag(") || criterion.subject==="guest" && criterion.field && !["name","party"].includes(criterion.field))
+    control.append(node("p","muted","For attributes, ‘is’ means includes that recorded value; ‘is not’ means none of the recorded values match. Missing values never match."));
+  if(criterion.field && criterion.field!=="party"&&!all.some(item=>item.field===criterion.field))
+    control.append(node("p","muted","This attribute is not recorded on the current guests; the rule will match no one yet."));
   return control;
 }
+
 function multi(label,choices,values,change) {
   const fieldset=node("fieldset","multi-picker");fieldset.append(node("legend","",label));
   const selected=values||[];
@@ -472,10 +646,46 @@ function mechanismFields(rule,state,changed) {
     case "placement_by_criterion":
       region.append(criterion(),multi(rule.mode==="hard"?"Allowed floors":"Preferred floors",locations,rule.zones,v=>commit("zones",v)));break;
     case "property_fit":
-    case "property_need":
-      region.append(criterion(rule.mechanism==="property_fit"?{familyOnly:true}:{}),
-        choose("Table property",rulePropertyVocabulary(state.tables,rule.property)
-        .map(p=>[p,fieldLabel(p)]),rule.property,v=>commit("property",v),"rule-property","Choose a table property"));break;
+    case "property_need": {
+      const spec=(state.catalog || []).find(item=>item.engine===rule.engine&&item.mechanism===rule.mechanism);
+      const predicate=propertyPredicate(spec);
+      region.append(criterion({familyOnly:rule.mechanism==="property_fit",allowExactFamily:true,
+        exactFamilyHint:rule.mechanism==="property_fit"?
+          "Earn the reward once for this family if any occupied portion satisfies the place condition.":
+          rule.mode==="hard"?"Every occupied portion of this family must satisfy the place condition.":
+          "Count the penalty for each family member at a place that conflicts with the condition."}));
+      const scope=propertyScope(rule);
+      const scopePicker=pick("Place",predicate.scopes.map(item=>[item,item==="floor"?"Floor":"Table"]),scope,value=>{
+        rule.property_scope=value;rule.property="";changed();
+      },"rule-property-scope");
+      const matchPicker=pick("Place attribute condition",predicate.matches.map(item=>[item,item==="present"?"Has the attribute":"Does not have the attribute"]),
+        propertyMatch(rule),v=>commit("property_match",v),"rule-property-match");
+      const name=scope==="floor"?"Floor property":"Table property";
+      const known=rulePropertyVocabulary(state,rule);
+      const select=choose(name,known.map(tag=>[tag,scope==="table"&&attributeKey(tag)==="small_group_priority"?
+        "Small-party priority":fieldLabel(tag)]),rule.property,v=>commit("property",v),
+        "rule-property","Choose a "+scope+" property");
+      region.append(line(scopePicker,matchPicker,select));
+      const problem=node("p","problem");problem.hidden=true;problem.setAttribute("role","status");
+      const custom=edit("Or type a new place attribute",rule.property||"",raw=>{
+        // An existing literal tag can contain a comma; preserve it exactly.
+        const existing=known.find(value=>attributeKey(value)===attributeKey(raw));
+        if(existing){commit("property",existing);return;}
+        const tokens=normalizeTags(raw);
+        if(tokens.length>1){problem.textContent="Choose one place attribute per condition.";problem.hidden=false;return;}
+        commit("property",tokens[0]||"");
+      });
+      const input=custom.querySelector("input");input.id="rule-property-custom";
+      region.append(custom,attachAttributeSuggestions(input,"rule-property-suggestions",normalizeTags([...known,...attributeVocabulary(state)])),problem,
+        node("p","muted rule-composition-hint",propertySummary(rule,state)));
+      if(scope==="table"&&attributeKey(rule.property||"")==="small_group_priority")
+        region.append(node("p","muted","Small-party priority is the existing table marker, not an ordinary attribute tag. Configure the marker in the table editor."));
+      if(rule.property&&!rulePropertyVocabulary(state,rule,false).some(tag=>attributeKey(tag)===attributeKey(rule.property)))
+        region.append(node("p","muted",propertyMatch(rule)==="absent"?
+          "No "+scope+" currently has this attribute, so the absence condition is satisfied everywhere for now.":
+          "No "+scope+" currently has this attribute. Assign it in the venue map before expecting a match; a requirement may otherwise have no valid place."));
+      break;
+    }
     case "pair_relation":
       region.append(line(choose("First family",namedParties,rule.targets?.[0],v=>{
         commit("targets",[v,rule.targets?.[1] || ""]);
@@ -575,17 +785,29 @@ export function renderGenericRules(state, actions) {
   const mechanisms=catalog.filter(c=>ruleCategory(c)===state.ruleEngine);
   if(!mechanisms.some(m=>m.mechanism===state.ruleMechanism))
     state.ruleMechanism=mechanisms[0]?.mechanism;
-  frame.append(line(pick("Applies to",categories,
-    state.ruleEngine,value=>{state.ruleEngine=value;state.ruleMechanism="";changed(false);},
+  const selectedSpec=mechanisms.find(m=>m.mechanism===state.ruleMechanism);
+  const presets=(Array.isArray(selectedSpec?.presets)?selectedSpec.presets:[]).filter(example=>
+    typeof example?.id==="string"&&example.id&&typeof example.label==="string"&&example.label&&
+    example.rule&&typeof example.rule==="object"&&!Array.isArray(example.rule)&&
+    (!example.rule.mechanism||example.rule.mechanism===selectedSpec.mechanism)&&
+    (!example.rule.engine||example.rule.engine===selectedSpec.engine));
+  if(!presets.some(preset=>preset.id===state.rulePresetId))state.rulePresetId="";
+  const selectedPreset=presets.find(preset=>preset.id===state.rulePresetId);
+  const controls=line(pick("Applies to",categories,
+    state.ruleEngine,value=>{state.ruleEngine=value;state.ruleMechanism="";state.rulePresetId="";changed(false);},
     "new-rule-engine"),pick("Rule type",mechanisms.map(m=>[m.mechanism,LABELS[m.mechanism]||m.mechanism]),
-    state.ruleMechanism,value=>{state.ruleMechanism=value;changed(false);},"new-rule-mechanism"),
-    button("＋ Add rule","Add this rule as an inactive draft",()=>{
-      const spec=catalog.find(m=>ruleCategory(m)===state.ruleEngine && m.mechanism===state.ruleMechanism);
-      if(!spec)return;
-      const newRule=createGenericRule(spec,state);
-      state.rules.push(newRule);state.expandedRuleId=newRule.id;state.ruleQuery="";
-      changed(false);announce("Added inactive draft: "+newRule.name+". Configure the rule, then enable it.");
-    },"primary small","add-rule")));
+    state.ruleMechanism,value=>{state.ruleMechanism=value;state.rulePresetId="";changed(false);},"new-rule-mechanism"));
+  if(presets.length)controls.append(choose("Start from example",presets.map(preset=>[preset.id,preset.label]),state.rulePresetId,
+    value=>{state.rulePresetId=value;changed(false);},"new-rule-preset","Custom rule (no example)"));
+  controls.append(button("＋ Add rule","Add this rule as an inactive draft",()=>{
+    const spec=catalog.find(m=>ruleCategory(m)===state.ruleEngine && m.mechanism===state.ruleMechanism);
+    if(!spec)return;
+    const newRule=createGenericRule(spec,state,selectedPreset);
+    state.rules.push(newRule);state.expandedRuleId=newRule.id;state.ruleQuery="";state.rulePresetId="";
+    changed(false);announce("Added inactive draft: "+newRule.name+". Configure the rule, then enable it.");
+  },"primary small","add-rule"));
+  frame.append(controls);
+  if(selectedPreset?.description)frame.append(node("p","muted",selectedPreset.description));
   builder.append(frame);outer.append(builder);
   if(optimize) {
     const current=hasCurrentScore && state.plan;
@@ -601,7 +823,7 @@ export function renderGenericRules(state, actions) {
     if(current || state.lastGoodPlan || state.plan)
       nav.append(button("View plan","View seating plan",viewPlan,"secondary small","rules-view-plan"));
     const solve=button(state.solving?"Optimizing…":"Optimize seating","Optimize seating with the current active rules",optimize,"primary small","optimize-rules");
-    const readiness=!state.guests.length?"Import guests first.":!state.tables.length || !state.zones.length?"Configure the venue first.":"";
+    const readiness=!state.guests.length?"Import or add guests first.":!state.tables.length || !state.zones.length?"Configure the venue first.":"";
     solve.disabled=Boolean(readiness || state.solving);
     nav.append(solve);
     status.append(info,nav);
@@ -610,6 +832,9 @@ export function renderGenericRules(state, actions) {
   }
   const list=node("section","rules-list");
   list.append(line(node("h2","","Your rules"),node("span","pill",ruleCounts(state.rules))));
+  if(state.rules.some(rule=>rule.mode==="soft"))list.append(renderScoreLegend());
+  const weightMagnitude=scoreScale(state.rules.filter(rule=>rule.mode==="soft").map(rule=>rule.weight));
+  const resultMagnitude=planScoreScale(state.plan?.score_breakdown || []);
   if (state.rules.length) {
     const search=node("input");search.type="search";search.id="rule-search";
     search.placeholder="Find a rule";search.setAttribute("aria-label","Filter rules");
@@ -634,7 +859,10 @@ export function renderGenericRules(state, actions) {
     const spec=catalog.find(c=>c.engine===rule.engine&&c.mechanism===rule.mechanism);
     const open=state.expandedRuleId===rule.id;
     const item=node("article","rule-accordion"+(rule.enabled===false?" muted-rule":""));
+    const appearance=rulePresentation(rule);
     item.dataset.ruleId=rule.id;
+    item.dataset.ruleColor=appearance.color;
+    item.dataset.ruleIcon=appearance.icon;
     const head=node("div","rule-accordion-head");
     const expander=button(open?"⌄":"›",open?"Close rule editor":"Edit "+rule.name,()=>{
       state.expandedRuleId=open?null:rule.id;changed(false);
@@ -656,21 +884,40 @@ export function renderGenericRules(state, actions) {
       }
     });
     const headline=node("div","rule-headline");
-    headline.append(node("strong","",rule.name || "Unnamed consideration"),
-      node("span","rule-summary",summary(rule,state)));
+    const titleLine=node("div","rule-title-line");
+    const cardIcon=node("span","rule-card-icon");
+    cardIcon.append(renderRuleIcon(appearance.icon,{label:appearance.scopeLabel+" · "+appearance.iconLabel}));
+    titleLine.append(cardIcon,node("strong","",rule.name || "Unnamed consideration"));
+    headline.append(titleLine,node("span","rule-summary",summary(rule,state)));
+    if(typeof rule.description==="string"&&rule.description.trim()) {
+      const description=node("span","rule-description-summary",rule.description.trim());
+      description.title=rule.description.trim();headline.append(description);
+    }
     const category=ruleCategory(rule);
     const badge=node("span","badge",CATEGORY_NAMES[category]||category);
+    // Scope remains text-accessible even when the owner selects a custom
+    // background and a different icon; preserve existing category labels.
+    badge.title=appearance.scopeLabel;badge.setAttribute("aria-label",(CATEGORY_NAMES[category]||category)+" · "+appearance.scopeLabel);
     const compound=rule.mechanism==="split_quality";
-    const weightText=compound?"Ranked terms":rule.mode==="soft"?((rule.polarity==="penalty"?"−":"+")+rule.weight+" pts"):MODE_LABELS[rule.mode]||rule.mode;
-    const weight=node("span","rule-weight-label",weightText);
+    const hasWeight=typeof rule.weight==="number"&&Number.isFinite(rule.weight)&&rule.weight>0;
+    const hasEffect=polarities(spec).includes(rule.polarity)&&Object.hasOwn(POLARITY_LABELS,rule.polarity);
+    const weightText=compound?"Ranked terms":rule.mode==="soft"?
+      (!hasEffect?"Choose scoring effect":hasWeight?((rule.polarity==="penalty"?"−":"+")+rule.weight+" pts"):"Choose points"):
+      MODE_LABELS[rule.mode]||rule.mode;
+    const weight=node("span","rule-weight-label");
+    if(!compound&&rule.mode==="soft"&&hasEffect&&hasWeight) {
+      const signed=(rule.polarity==="penalty"?-1:1)*rule.weight;
+      weight.append(renderScoreBadge(signed,{maxMagnitude:weightMagnitude,unit:"pts",label:"Preference weight"}));
+    }else weight.textContent=weightText;
     const issue=incompleteRule(rule,state,spec);
     if(rule.enabled===false) headline.append(node("span","rule-row-state",issue?"Draft · incomplete":"Inactive"));
     else if(issue) headline.append(node("span","rule-row-state problem","Needs attention"));
     if(hasCurrentScore && rule.enabled!==false && rule.mode==="soft") {
       const entry=state.plan.score_breakdown?.find(e=>e.rule_id===rule.id);
       if(entry) {
-        const points=Number(entry.points);
-        const result=node("span","rule-result-points", "Result: "+(points>0?"+":"")+points+" pts");
+        const points=typeof entry.points==="number"&&Number.isFinite(entry.points)?entry.points:undefined;
+        const result=node("span","rule-result-points");
+        result.append(document.createTextNode("Result: "),renderScoreBadge(points,{maxMagnitude:resultMagnitude,unit:"pts",label:"Current result"}));
         result.dataset.ruleId=rule.id;
         headline.append(result);
       }
@@ -738,8 +985,10 @@ export function renderGenericRules(state, actions) {
         }
       }
       else if(rule.enabled===false) body.append(node("span","draft-status","Inactive draft. Enable when ready to apply."));
-      const settings=line(edit("Name",rule.name,value=>commitName(value)),
-        edit("Note",rule.description || "",value=>{rule.description=value;changed(false);}));
+      const description=edit("Description",rule.description || "",value=>{rule.description=value;changed(false);});
+      description.querySelector("input").id="rule-description-"+index;
+      description.querySelector("input").placeholder="Explain why this condition is useful";
+      const settings=line(edit("Name",rule.name,value=>commitName(value)),description);
       function commitName(value){rule.name=value.trim()||LABELS[rule.mechanism];changed(false);}
       if (!compound) settings.append(pick("Mode",(spec?.modes || [rule.mode]).map(m=>[m,MODE_LABELS[m]||m]),
         rule.mode,value=>{
@@ -760,13 +1009,25 @@ export function renderGenericRules(state, actions) {
             rule.weight,value=>{rule.weight=Number(value);changedRule();},"rule-weight-"+index)
         ]:[]));
       body.append(settings);
+      const metadata=node("section","rule-metadata");
+      metadata.append(node("p","muted rule-appearance-preview","Appearance · "+appearance.scopeLabel+" · "+appearance.colorLabel+" · "+appearance.iconLabel));
+      const colors=ruleColorOptions(),icons=ruleIconOptions();
+      metadata.append(line(pick("Card color / background",colors.map(option=>[option.value,option.label]),
+        colors.some(option=>option.value===rule.color)?rule.color:"auto",value=>{
+          if(colors.some(option=>option.value===value)){rule.color=value;changed(false);}
+        },"rule-color-"+index),pick("Rule icon",icons.map(option=>[option.value,option.label]),
+        icons.some(option=>option.value===rule.icon)?rule.icon:"auto",value=>{
+          if(icons.some(option=>option.value===value)){rule.icon=value;changed(false);}
+        },"rule-icon-"+index)),node("p","muted","Appearance and description are labels only. They do not affect scoring or change whether a rule is active."));
+      body.append(metadata);
       if(rule.mode==="soft" && !compound){
         const advanced=node("details","advanced-value");
-        advanced.append(node("summary","","Advanced weight"),edit("Points",rule.weight,value=>{
+        const pointsField=edit("Points",rule.weight,value=>{
           if(/^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value))){
             rule.weight=Number(value);changedRule();
           }
-        },"number"));
+        },"number");pointsField.querySelector("input").id="rule-custom-points-"+index;
+        advanced.append(node("summary","","Advanced weight"),pointsField);
         body.append(advanced);
         const unit=rule.mechanism==="pair_relation"?
           (rule.polarity==="penalty"?"for an unmet relationship":"for a fulfilled relationship"):
@@ -778,8 +1039,10 @@ export function renderGenericRules(state, actions) {
           " Split-count minimization is attempted before ordinary preferences.":
           rule.mechanism==="holes_term"?" Empty chairs are a fill-efficiency preference.":
           "";
-        body.append(node("p","muted rule-unit",(rule.polarity==="penalty"?"Subtract":"Add")+" "+rule.weight+
-          (rule.weight===1?" point ":" points ")+unit+"."+priority+" "+POINTS_TRADEOFF));
+        body.append(node("p","muted rule-unit",hasEffect&&hasWeight?
+          (rule.polarity==="penalty"?"Subtract":"Add")+" "+rule.weight+
+          (rule.weight===1?" point ":" points ")+unit+"."+priority+" "+POINTS_TRADEOFF:
+          "Choose the scoring effect and positive weight. "+POINTS_TRADEOFF));
       }
       body.append(mechanismFields(rule,state,changedRule));
       const tools=line(button("⧉ Duplicate","Duplicate "+rule.name+" as an inactive draft",()=>{

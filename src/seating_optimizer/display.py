@@ -13,6 +13,16 @@ def floor_name(plan: Plan, zone_id: str) -> str:
     return plan.zone_names.get(zone_id, "").strip() or zone_id
 
 
+def floor_attributes(plan: Plan, zone_id: str) -> list[str]:
+    """Use only canonical solved floor tags; old plans default to no tags."""
+    return plan.zone_properties.get(zone_id, [])
+
+
+def venue_attribute_label(kind: str, values: list[str]) -> str:
+    """Plain-language metadata, distinct from guest needs and score reasons."""
+    return f"{kind} attributes: {', '.join(values)}" if values else ""
+
+
 def synthetic_party_name(names: list[str]) -> str | None:
     """Recognize the importer's generated (k/N) names, including split subsets."""
     if not names:

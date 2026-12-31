@@ -320,12 +320,23 @@ pre{padding:17px;white-space:pre-wrap;overflow-wrap:anywhere;background:#162e3b;
 .export-cluster legend{font-size:11px;color:#537080;font-weight:700;padding:0 5px}
 .export-cluster button{background:transparent;border:0;min-width:34px;min-height:34px}
 .export-cluster button:hover{background:#dbecee}
-.property-picker{max-width:max-content;min-width:180px;border:1px solid #d6e2e6;border-radius:10px;padding:9px 11px;background:#fcfefe}
-.property-picker legend{font-size:12px;font-weight:650;color:#536f7c;padding:0 5px}
-.property-picker .property-options{display:flex;flex-wrap:wrap;gap:0 8px}
-.property-picker .row{align-items:center;margin:4px 0 0;gap:6px}
-.property-picker input[type=text]{width:180px;min-width:90px;min-height:33px}
-.property-picker .icon-button{min-width:30px;min-height:32px}
+.attribute-picker{max-width:100%;min-width:0;width:max-content;border:1px solid #d6e2e6;border-radius:10px;padding:9px 11px;background:#fcfefe}
+.attribute-picker legend{font-size:12px;font-weight:650;color:#536f7c;padding:0 5px}
+.attribute-picker .property-options{display:flex;flex-wrap:wrap;gap:0 8px}
+.attribute-picker .row{align-items:center;margin:4px 0 0;gap:6px;max-width:100%;flex-wrap:wrap}
+.attribute-picker .attribute-entry{flex-wrap:nowrap}
+.attribute-picker .attribute-status .save-state{white-space:normal;overflow-wrap:anywhere}
+.attribute-picker input[type=text]{width:220px;max-width:100%;min-width:0;min-height:36px;flex:0 1 220px}
+.attribute-picker .icon-button{min-width:38px;min-height:36px;flex:none}
+.attribute-picker .property-options .check-inline{max-width:100%;min-width:0}
+.attribute-picker .property-options .check-inline span{overflow-wrap:anywhere;min-width:0}
+.attribute-picker .property-feedback{display:block;font-size:12px;color:#607584;margin-top:3px}
+.attribute-picker .property-feedback[hidden]{display:none}
+#floor-form>.floor-property-picker{grid-column:1/-1;justify-self:start}
+.floor-context{display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap;min-width:0}
+.floor-context>.field{width:min(100%,240px);min-width:0}
+.attribute-hint{margin:5px 0 14px;font-size:12px}
+.plan-workspace .venue-attributes{overflow-wrap:anywhere;margin-top:0}
 .plan-target.plan-check{display:inline-flex;align-items:center;gap:8px;cursor:pointer}
 .plan-target.plan-check input,.plan-person-check input{height:17px;width:17px;accent-color:#177588;flex:none}
 .plan-person-check{display:inline-flex;align-items:center;gap:6px;border:1px solid #d9e6ea;border-radius:8px;padding:5px 8px;background:#f9fcfd;cursor:pointer}
@@ -437,7 +448,7 @@ pre{padding:17px;white-space:pre-wrap;overflow-wrap:anywhere;background:#162e3b;
 .table-row-details[open]{border-color:#96bac4}
 .table-row-heading{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;justify-content:space-between;padding:12px 14px;cursor:pointer}
 .table-row-heading strong{font-size:13px;color:#19313e}
-.table-row-heading .muted{margin:0}
+.table-row-heading .muted{margin:0;min-width:0;overflow-wrap:anywhere}
 .table-row-details .table-editor{margin:0;border:0;border-top:1px solid #e4edf0;border-radius:0}
 .table-advanced{border:1px solid #e0eaec;border-radius:9px;padding:9px 12px}
 .table-advanced summary{cursor:pointer;font-weight:650;color:#365c69}
@@ -523,6 +534,169 @@ pre{padding:17px;white-space:pre-wrap;overflow-wrap:anywhere;background:#162e3b;
 
 /* These import steps need words, not only an icon tooltip. */
 .action-with-icon{display:inline-flex;align-items:center;gap:7px}
-#floor-form{align-items:end}
+#floor-form{align-items:end;grid-template-columns:repeat(3,minmax(0,1fr))}
+#floor-form>.floor-property-picker{grid-column:1/span 2}
+#floor-form>#add-floor{grid-column:3}
+@media(max-width:620px){
+ #floor-form{grid-template-columns:repeat(2,minmax(0,1fr))}
+ #floor-form>label:first-child,#floor-form>.floor-property-picker,#floor-form>#add-floor{grid-column:1/-1}
+ .floor-context{align-items:flex-start}
+ .floor-context>.field{width:min(100%,300px)}
+}
 #floor-form-error{margin-top:10px}
 #floor-form [aria-invalid=true]{border-color:#c14e32}
+
+/* Rule identity (scope or operator-selected color) never encodes its score.
+   Use dark foregrounds on light tints; labels, icons and draft state remain
+   visible regardless of color. Shared tokens cover rule cards and results. */
+[data-rule-color]{--rule-accent:#475569;--rule-tint:#f1f5f9;--rule-edge:#aebdca}
+[data-rule-color="family"]{--rule-accent:#6b3f8e;--rule-tint:#f7effc;--rule-edge:#cbb6df}
+[data-rule-color="table"]{--rule-accent:#166534;--rule-tint:#ecfdf3;--rule-edge:#a9d8b8}
+[data-rule-color="floor"]{--rule-accent:#1e40af;--rule-tint:#eef4ff;--rule-edge:#b5c8ec}
+[data-rule-color="global"]{--rule-accent:#92400e;--rule-tint:#fff5e6;--rule-edge:#dfc599}
+[data-rule-color="neutral"]{--rule-accent:#475569;--rule-tint:#f1f5f9;--rule-edge:#aebdca}
+[data-rule-color="blue"]{--rule-accent:#1d4ed8;--rule-tint:#eff6ff;--rule-edge:#b9c9ed}
+[data-rule-color="teal"]{--rule-accent:#0f6666;--rule-tint:#ebfaf8;--rule-edge:#9bcfc9}
+[data-rule-color="green"]{--rule-accent:#166534;--rule-tint:#ecfdf3;--rule-edge:#a9d8b8}
+[data-rule-color="amber"]{--rule-accent:#92400e;--rule-tint:#fff7e6;--rule-edge:#dfc599}
+[data-rule-color="rose"]{--rule-accent:#9f1239;--rule-tint:#fff0f3;--rule-edge:#e5b3c1}
+[data-rule-color="purple"]{--rule-accent:#6d28d9;--rule-tint:#f5f0ff;--rule-edge:#c9b9ee}
+
+.rule-accordion[data-rule-color]{
+  border-inline-start:4px solid var(--rule-accent);
+}
+.rule-accordion[data-rule-color]:hover{
+  border-inline-start-color:var(--rule-accent);
+}
+.rule-accordion[data-rule-color] .rule-accordion-head{background:var(--rule-tint)}
+.rule-accordion[data-rule-color] .rule-accordion-head :is(button,input):focus-visible{
+  outline:3px solid var(--rule-accent);outline-offset:2px;
+}
+.rule-accordion[data-rule-color].muted-rule{
+  opacity:1;background:#fafbfb;
+}
+.rule-title-line{display:flex;align-items:center;gap:7px;min-width:0}
+.rule-title-line strong{min-width:0;flex:1}
+.rule-description-summary{
+  display:block;font-size:12px;color:#475569;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.rule-card-icon{
+  display:inline-flex;align-items:center;justify-content:center;flex:none;
+  width:29px;height:29px;border:1px solid var(--rule-edge,#aebdca);
+  border-radius:8px;color:var(--rule-accent,#475569);background:var(--rule-tint,#f1f5f9);
+}
+.rule-icon{
+  display:inline-flex;align-items:center;justify-content:center;vertical-align:middle;
+  flex:none;width:1.22em;height:1.22em;line-height:1;color:var(--rule-accent,currentColor);
+}
+.rule-icon svg{display:block;width:100%;height:100%;flex:none}
+.rule-card-icon .rule-icon{width:18px;height:18px}
+.rule-metadata{
+  display:grid;align-items:start;gap:8px;width:min(100%,560px);
+  max-width:100%;min-width:0;border:1px solid #d6e1e5;border-radius:10px;
+  padding:10px 12px;background:#fbfdfe;
+}
+.rule-metadata>.control-row{margin:0;align-items:flex-end;gap:8px 11px}
+.rule-metadata>.muted{margin:0;overflow-wrap:anywhere}
+.rule-metadata>.rule-appearance-preview{justify-self:start}
+.rule-metadata .compact-field{max-width:100%;min-width:min(100%,130px)}
+.rule-metadata legend{font-size:12px;font-weight:650;color:#49616e;padding:0 6px}
+.rule-metadata :is(input,select,textarea){max-width:100%;min-width:0}
+.rule-metadata textarea{width:min(100%,360px);min-height:58px;resize:vertical}
+.rule-metadata :is(input,select,textarea):focus-visible,
+.attribute-picker :is(input,button):focus-visible{outline:3px solid #176a79;outline-offset:2px}
+.rule-appearance-preview{
+  display:inline-flex;align-items:center;gap:6px;max-width:100%;min-width:0;
+  color:var(--rule-accent,#475569);background:var(--rule-tint,#f1f5f9);
+  border:1px solid var(--rule-edge,#aebdca);border-radius:8px;padding:5px 8px;
+  font-size:12px;font-weight:650;overflow-wrap:anywhere;line-height:1.4;
+}
+
+/* Signed scale is independent of the rule's scope color. Each half has the
+   same length: losses grow left from zero, gains right. Visible signed
+   numbers and wording are authoritative even without any hue. */
+.rule-score-badge{
+  --score-fg:#475569;--score-bg:#f8fafc;--score-edge:#c0cbd2;
+  display:inline-flex;align-items:center;gap:5px;max-width:100%;min-width:0;
+  flex-wrap:wrap;padding:3px 7px;border-radius:7px;
+  color:var(--score-fg);background:var(--score-bg);border:1px solid var(--score-edge);
+  line-height:1.3;
+}
+.rule-score-badge[data-score-sign="positive"]{
+  --score-fg:#14532d;--score-bg:#f2fbf5;--score-edge:#a8cdb5;
+}
+.rule-score-badge[data-score-sign="negative"]{
+  --score-fg:#991b1b;--score-bg:#fff3f1;--score-edge:#e4b7b0;
+}
+.rule-score-badge[data-score-sign="zero"]{--score-fg:#475569;--score-bg:#f8fafc;--score-edge:#c0cbd2}
+.rule-score-badge[data-score-sign="unknown"]{border-style:dashed}
+.rule-score-badge[data-score-sign="unknown"] .rule-score-track{display:none}
+.rule-score-value{
+  display:inline-block;min-width:0;font-size:12px;font-weight:750;
+  font-variant-numeric:tabular-nums;overflow-wrap:anywhere;
+}
+.rule-score-track{
+  display:flex;position:relative;align-items:stretch;direction:ltr;flex:none;
+  width:75px;max-width:100%;height:8px;border-radius:4px;background:#e5eaed;
+  overflow:hidden;
+}
+.rule-score-track::after{
+  content:"";position:absolute;inset-block:0;left:50%;width:2px;
+  background:#475569;transform:translateX(-1px);pointer-events:none;
+}
+.rule-score-half{display:flex;flex:1 1 50%;min-width:0}
+.rule-score-half.is-negative{justify-content:flex-end}
+.rule-score-half.is-positive{justify-content:flex-start}
+.rule-score-fill{display:block;height:100%;min-width:0;max-width:100%}
+.rule-score-half.is-negative .rule-score-fill{background:#a12622}
+.rule-score-half.is-positive .rule-score-fill{background:#216a43}
+.rule-score-legend{
+  display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap;max-width:100%;
+  min-width:0;font-size:12px;font-weight:600;line-height:1.45;color:#475569;
+  margin:5px 0;
+}
+.rule-result-points{display:flex;align-items:center;gap:4px;flex-wrap:wrap;min-width:0;color:#475569}
+.rule-accordion-head .rule-weight-label{
+  display:flex;align-items:center;gap:4px;flex-wrap:wrap;min-width:0;white-space:normal;
+}
+@media(max-width:620px){
+  .rule-card-icon{width:26px;height:26px}
+  .rule-card-icon .rule-icon{width:16px;height:16px}
+  .rule-title-line{gap:5px}
+  .rule-metadata{width:100%;padding:8px 9px}
+  .rule-metadata .compact-field{max-width:100%;min-width:0}
+  .rule-metadata :is(input,select,textarea){max-width:100%;width:100%}
+  .rule-score-track{width:58px}
+  .rule-accordion-head .rule-weight-label{display:flex;grid-column:2/-1;min-width:0}
+}
+@media print{
+  .rule-score-badge{background:#fff;print-color-adjust:exact}
+  .rule-score-track{border:1px solid #687981}
+}
+
+/* Same identity treatment in the actual solved rule/effect rows; the signed
+   score badge keeps its independent loss/gain scale. Layout remains inline so
+   normal semantic list/paragraph wrapping and any nested terms are retained. */
+.rule-visual-row,.rule-visual-label{min-width:0;max-width:100%;overflow-wrap:anywhere}
+.rule-visual-row[data-rule-color]{
+  border-inline-start:3px solid var(--rule-accent);padding-inline-start:7px;
+}
+.rule-requirement{
+  display:inline-flex;align-items:center;gap:4px;padding:3px 7px;margin-inline-start:5px;
+  vertical-align:middle;border:1px solid #aebdca;border-radius:7px;
+  background:#f1f5f9;color:#334155;font-size:12px;font-weight:750;
+}
+li.rule-visual-row[data-rule-color]{list-style:none}
+.rule-visual-row>.rule-icon{
+  box-sizing:content-box;margin-inline-end:5px;padding:3px;border-radius:5px;
+  background:var(--rule-tint);color:var(--rule-accent);vertical-align:-.29em;
+}
+.rule-visual-row>.rule-score-badge{margin-inline-start:5px;vertical-align:middle}
+.table-rule-effects,.table-rule-references{
+  border:1px solid #d6e3e8;border-radius:10px;padding:10px 12px;
+  background:#f9fcfd;min-width:0;max-width:100%;overflow-wrap:anywhere;margin-block:8px;
+}
+.table-rule-effects>.muted,.table-rule-references>.muted{margin:0 0 6px}
+.table-rule-effects h4,.table-rule-references h4{margin:0 0 7px;font-size:13px}
+.table-rule-effects ul,.table-rule-references ul{margin:5px 0;padding-inline-start:0;list-style:none}
+.table-rule-effects .rule-visual-row,.table-rule-references .rule-visual-row{margin:5px 0}

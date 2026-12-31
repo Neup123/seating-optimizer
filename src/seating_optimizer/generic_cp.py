@@ -16,7 +16,8 @@ from .split_quality import add_split_quality, split_quality_expressions, split_t
 from .adjacency import neighbouring_tables
 from .capacity_hint import add_capacity_hint
 from .generic_rules import (Criterion, GenericRule, compare_value, criterion_pairs_for_rule,
-                            guest_value, match_family, match_guest, matches_party, relation_points)
+                            guest_value, match_family, match_guest, matches_party, relation_points,
+                            rule_property_matches, same_criterion_pair_count, guest_tokens)
 from .pattern_rules import add_comparison
 from .solver import _zone_companionship_penalties
 from .models import chairs_needed
@@ -33,6 +34,7 @@ class Build:
         self.lookup = lookup
         self.model = cp_model.CpModel()
         self.tables = problem.tables
+        self.zones = {zone.id: zone for zone in problem.zones}
         self.n = len(self.tables)
         self.ids = list(groups)
         self.explicit_split = set(problem.splittable_groups) | {
@@ -66,9 +68,7 @@ class Build:
                                    if table.zone_id in rule.zones}
                     else:
                         allowed = {j for j, table in enumerate(self.tables)
-                                   if (rule.property == "small_group_priority" and table.small_group_priority)
-                                   or rule.property.casefold() in
-                                   {tag.casefold() for tag in table.properties}}
+                                   if self.satisfies_property(table, rule)}
                     admissible &= allowed
                 elif (rule.engine, rule.mechanism) == ("venue", "locked_assignment") and (
                         lookup[rule.target] == gid):
@@ -150,10 +150,8 @@ class Build:
                     for g in members]
         raise ValueError("This mechanism needs a guest or family criterion")
 
-    def has_property(self, table, property_name):
-        if property_name == "small_group_priority":
-            return table.small_group_priority
-        return property_name.casefold() in {tag.casefold() for tag in table.properties}
+    def satisfies_property(self, table, rule):
+        return rule_property_matches(table, self.zones, rule)
 
     def count(self, ids, j, tag):
         ids = tuple(sorted(ids))
@@ -348,7 +346,7 @@ def _pair_term(rule, b, *, within):
     criterion = Criterion.model_validate(rule.criterion)
     field = criterion.field
     scope = criterion.scope or ("within" if within else "all")
-    known = [g for g in b.problem.guests if guest_value(g, field) is not None]
+    known = [g for g in b.problem.guests if guest_tokens(g, field)]
     selected = b.matching(rule.criterion)
     selected_ids = {g.id for g in selected}
     others = [g for g in known if g.id not in selected_ids]
@@ -376,10 +374,7 @@ def _pair_term(rule, b, *, within):
             return within_pairs if scope == "within" else all_pairs - within_pairs
 
         def same_count(members):
-            categories = defaultdict(list)
-            for guest in members:
-                categories[guest_value(guest, field)].append(guest)
-            return sum(pair_count(category) for category in categories.values())
+            return same_criterion_pair_count(members, criterion, pair_count)
 
         if rule.polarity == "reward":
             b.terms.append(rule.weight * same_count(selected))
@@ -455,12 +450,12 @@ def _property_need(rule, b):
         affected = {group_id(guest) for guest in matches}
         for gid in affected:
             for j, table in enumerate(b.tables):
-                if not b.has_property(table, rule.property):
+                if not b.satisfies_property(table, rule):
                     b.model.Add(b.x[gid, j] == 0).OnlyEnforceIf(b.guard(rule))
         return
     for guest in matches:
         for j, table in enumerate(b.tables):
-            if not b.has_property(table, rule.property):
+            if not b.satisfies_property(table, rule):
                 b.terms.append(-rule.weight * b.guest_at[guest.id, j])
 
 
@@ -470,7 +465,7 @@ def _property_fit(rule, b):
         if not matches_party(members, criterion):
             continue
         choices = [b.x[gid, j] for j, table in enumerate(b.tables)
-                   if b.has_property(table, rule.property)]
+                   if b.satisfies_property(table, rule)]
         if not choices:
             continue
         flag = b.model.NewBoolVar(f"v2:fit:{rule.id}:{gid}")

@@ -73,8 +73,8 @@ def test_named_floors_and_actual_hard_conditions_survive_solve_and_exports():
     assert {"lock", "access", "floor", "clan"} <= reasons.keys()
     assert not {"inactive", "unmatched", "soft"} & reasons.keys()
     assert "Cedar Table" in reasons["lock"]
-    assert "Mobility is wheelchair" in reasons["access"] and "accessible" in reasons["access"].lower()
-    assert "Clan is Coral" in reasons["floor"] and "Cedar & Coral Room" in reasons["floor"]
+    assert "Mobility includes wheelchair" in reasons["access"] and "accessible" in reasons["access"].lower()
+    assert "Clan includes Coral" in reasons["floor"] and "Cedar & Coral Room" in reasons["floor"]
     for entry in plan["assignments"]:
         if entry["group_id"] != "corals":
             assert all(reason["rule_id"].startswith("capacity:") for reason in entry["reasons"])

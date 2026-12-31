@@ -684,7 +684,7 @@ test("incomplete imported chair counts never bypass geometry validation", async 
   const {app,root,$,dom,calls}=await setup(async (path,payload)=>{
     if(path==="/v1/layouts/import"){
       assert.equal(payload.tables,undefined,"incomplete metadata must be omitted");
-      assert.equal(payload.zones,undefined);
+      assert.ok(Array.isArray(payload.zones), "existing zones are supplied only as an omitted-property fallback");
       if(reject) throw Error("Table drawing G1 is outside room outline");
       return {floors:[]};
     }
@@ -1043,7 +1043,7 @@ test("floor creation requires a visible name and explains canvas units", async (
   name.value = "Garden Hall";
   name.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
   click($("#add-floor"));
-  assert.deepEqual(app.state.zones, [{id:"floor-1",name:"Garden Hall"}]);
+  assert.deepEqual(app.state.zones, [{id:"floor-1",name:"Garden Hall",properties:[]}]);
   assert.match(root.textContent, /Added floor: Garden Hall/);
   assert.equal($("#map-editor-svg").getAttribute("aria-label"), "Interactive table layout for Garden Hall");
 });

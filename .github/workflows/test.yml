@@ -65,6 +65,7 @@ jobs:
           rows = ["path\twidth\theight"]
           review = set()
           seat_ux = set()
+          seat_attrs = set()
           for image in sorted(root.rglob("*.png")):
               with image.open("rb") as stream:
                   header = stream.read(24)
@@ -79,6 +80,10 @@ jobs:
                   assert width == 3200 and height >= 2000, f"Expected uncropped 1600+px DSF 2 capture: {image}"
                   seat_ux.add(image.name)
                   print(rows[-1])
+              if image.parent.name.startswith("seat-attribute-operator-"):
+                  assert width == 3200 and height >= 2000, f"Expected uncropped 1600 CSS px DSF 2 attribute capture: {image}"
+                  seat_attrs.add(image.name)
+                  print(rows[-1])
           (root / "screenshot-inventory.tsv").write_text("\n".join(rows) + "\n")
           required = {f"{device}-{surface}.png"
                       for device in ("desktop", "mobile")
@@ -91,7 +96,22 @@ jobs:
               "09-people-hard-reasons.png", "10-per-table-pages-preview.png",
           }
           assert seat_ux_required <= seat_ux, f"Missing seating UX captures: {seat_ux_required - seat_ux}"
+          seat_attr_required = {
+              "01-floor-custom-attributes.png", "02-table-custom-attributes.png",
+              "03-family-comma-attributes.png", "04-floor-family-rule.png",
+              "05-optimized-attribute-plan.png",
+              "06-rule-style-customized.png", "07-score-plan-legend.png",
+          }
+          assert seat_attrs == seat_attr_required, f"Attribute capture mismatch: missing={seat_attr_required-seat_attrs}, unexpected={seat_attrs-seat_attr_required}"
           PY
+      - name: Preserve custom attribute review screenshots for Motke
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: seating-attribute-review-${{ github.run_id }}
+          path: test-results/seat-attribute-operator-*/*.png
+          if-no-files-found: warn
+          retention-days: 14
       - name: Preserve seating UX review screenshots for Motke
         if: always()
         uses: actions/upload-artifact@v4

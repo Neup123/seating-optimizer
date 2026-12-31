@@ -16,6 +16,7 @@ from typing import Literal
 from openpyxl import load_workbook
 from pydantic import Field
 
+from .attributes import normalize_attribute_value
 from .display import distinct_party_name
 from .models import Guest, Model
 
@@ -169,7 +170,7 @@ def import_registrations(
             result.issues.append(ImportIssue(row=1, column=source, severity="error",
                                               message="Mapped source column not found"))
         if target not in {"name", "size", "lap_infants", "group_id", "group_name"} and (
-            not target.startswith("attribute.") or not target.removeprefix("attribute.")
+            not target.startswith("attribute.") or not target.removeprefix("attribute.").strip()
         ):
             result.issues.append(ImportIssue(row=1, column=source, severity="error",
                                               message=f"Unsupported mapping target: {target}"))
@@ -187,6 +188,28 @@ def import_registrations(
         if required not in mapping_out.values():
             result.issues.append(ImportIssue(row=1, column=None, severity="error",
                                              message=f"Missing required mapping: {required}"))
+    # Resolve each source to one effective custom attribute key before
+    # importing any registration. In particular, mapping a source to
+    # attribute.X must not overwrite data in an unmapped column named X.
+    # Field identities retain their exact prior spelling; value tokens, not
+    # attribute field names, use case-insensitive normalization.
+    core_fields = {"name", "size", "lap_infants", "group_id", "group_name"}
+    attribute_columns: list[tuple[str, str]] = []
+    attribute_sources: dict[str, str] = {}
+    for source in headers:
+        target = mapping_out.get(source)
+        if target in core_fields:
+            continue
+        key = target.removeprefix("attribute.") if target else source
+        if key in attribute_sources:
+            previous = attribute_sources[key]
+            if target != mapping_out.get(previous) or not target:
+                result.issues.append(ImportIssue(
+                    row=1, column=source, severity="error",
+                    message=f"Multiple columns supply custom attribute {key!r}: {previous!r} and {source!r}"))
+        else:
+            attribute_sources[key] = source
+        attribute_columns.append((source, key))
     if result.has_errors:
         return result
     seen_names = {}
@@ -246,18 +269,15 @@ def import_registrations(
         mapped_group_name = str(mapped.get("group_name") or "").strip() or None
         party_rows.setdefault(group_id, []).append((name, n, mapped_group_name))
         attrs = {}
-        for source in headers:
+        for source, key in attribute_columns:
             value = values[source]
-            if value is None or (isinstance(value, str) and not value.strip()):
+            if value is None:
                 continue
-            target = mapping_out.get(source)
-            if target in ("name", "size", "lap_infants", "group_id", "group_name"):
-                continue
-            key = target.removeprefix("attribute.") if target else source
-            if isinstance(value, (str, int, float, bool)):
-                attrs[key] = value
-            else:
-                attrs[key] = str(value)
+            normalized = normalize_attribute_value(
+                value if isinstance(value, (str, int, float, bool)) else str(value)
+            )
+            if normalized is not None:
+                attrs[key] = normalized
         for i in range(n):
             result.guests.append(Guest(id=f"member:{registration_id}:{i+1}",
                    name=name if n == 1 else f"{name} ({i+1}/{n})",

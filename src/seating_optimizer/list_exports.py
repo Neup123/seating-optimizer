@@ -9,12 +9,19 @@ from html import escape
 from typing import Literal
 
 from .models import Assignment, Plan
-from .display import (assignment_name, counted, floor_name, party_header, party_totals,
-                      synthetic_party_name, visible_member_names)
+from .display import (assignment_name, counted, floor_attributes, floor_name, party_header, party_totals,
+                      synthetic_party_name, venue_attribute_label, visible_member_names)
 
 
 def _text(value: str) -> str:
     return escape(value, quote=True)
+
+
+def _venue_cell(label: str, kind: str, properties: list[str]) -> str:
+    # Preserve the label/cell positions of legacy lists. Additional metadata
+    # is optional and separately labelled, never presented as guest details.
+    metadata = venue_attribute_label(kind, properties)
+    return _text(label) + (f'<span class="venue-attributes">{_text(metadata)}</span>' if metadata else "")
 
 
 def _reasons(entry: Assignment) -> str:
@@ -59,7 +66,7 @@ h1{font-size:21px;margin:0 0 4px}h2{font-size:16px;margin:22px 0 10px}
 th,td{padding:8px;border:1px solid #d1dae0;text-align:left;vertical-align:top;overflow-wrap:anywhere}
 th{background:#edf2f5}tbody tr{break-inside:avoid}.person{display:inline-block;margin-right:8px}
 .reason{margin:0 0 5px;white-space:pre-wrap;overflow-wrap:anywhere}
-.empty{color:#6d7982}.print-group{margin-bottom:22px}
+.empty{color:#6d7982}.venue-attributes{display:block;color:#526474;font-size:10px;margin-top:3px;white-space:normal}.print-group{margin-bottom:22px}
 @media print{body{margin:0;max-width:none;padding:0}thead{display:table-header-group}
 .print-group.split:not(:first-of-type){break-before:page}
 a{color:inherit}}
@@ -83,6 +90,7 @@ def render_people_list_html(
     headings = field_labels if field_labels is not None else selected
     totals = party_totals(plan)
     table_zones = {table.table_id: table.zone_id for table in plan.tables}
+    table_by_id = {table.table_id: table for table in plan.tables}
     if len(table_zones) != len(plan.tables):
         raise ValueError("Duplicate table IDs in plan")
     for entry in plan.assignments:
@@ -116,7 +124,8 @@ def render_people_list_html(
                 rows.append(
                     f'<tr data-group-id="{_text(entry.group_id)}" data-table-id="{_text(entry.table_id)}">'
                     f'<td>—</td><td>—</td><td>{_text(_group_label(entry, totals))}</td>'
-                    f'<td>{_text(entry.table_id)}</td><td>{_text(floor_name(plan, table_zones[entry.table_id]))}</td>'
+                    f'<td>{_venue_cell(entry.table_id, "Table", table_by_id[entry.table_id].properties)}</td>'
+                    f'<td>{_venue_cell(floor_name(plan, table_zones[entry.table_id]), "Floor", floor_attributes(plan, table_zones[entry.table_id]))}</td>'
                     + cells + (f"<td>{_reasons(entry)}</td>" if include_reasons else "") + "</tr>"
                 )
                 continue
@@ -127,8 +136,8 @@ def render_people_list_html(
                     f'data-table-id="{_text(entry.table_id)}">'
                     f'<td>{_text(guest_name)}</td><td>{_text(guest_id)}</td>'
                     f'<td>{_text(_group_label(entry, totals)) if index == 0 else "—"}</td>'
-                    f'<td>{_text(entry.table_id)}</td>'
-                    f'<td>{_text(floor_name(plan, table_zones[entry.table_id]))}</td>'
+                    f'<td>{_venue_cell(entry.table_id, "Table", table_by_id[entry.table_id].properties)}</td>'
+                    f'<td>{_venue_cell(floor_name(plan, table_zones[entry.table_id]), "Floor", floor_attributes(plan, table_zones[entry.table_id]))}</td>'
                     + "".join(f"<td>{_text(_field_value(guest_attrs, field))}</td>" for field in selected)
                     + (f"<td>{_reasons(entry)}</td>" if include_reasons else "") + "</tr>"
                 )
@@ -173,7 +182,8 @@ def render_table_list_html(
             entries = [entry for entry in plan.assignments if entry.table_id == table.table_id]
             if not entries:
                 rows.append(f'<tr class="empty" data-table-id="{_text(table.table_id)}">'
-                            f'<td>{_text(table.table_id)}</td><td>{_text(floor_name(plan, table.zone_id))}</td>'
+                            f'<td>{_venue_cell(table.table_id, "Table", table.properties)}</td>'
+                            f'<td>{_venue_cell(floor_name(plan, table.zone_id), "Floor", floor_attributes(plan, table.zone_id))}</td>'
                             f'<td colspan="{2 + len(selected) + int(include_reasons)}">No assigned groups</td></tr>')
             for entry in entries:
                 # Registration-only imports have a real count, not individual names.
@@ -194,7 +204,8 @@ def render_table_list_html(
                 )
                 rows.append(
                     f'<tr data-group-id="{_text(entry.group_id)}" data-table-id="{_text(table.table_id)}">'
-                    f'<td>{_text(table.table_id)}</td><td>{_text(floor_name(plan, table.zone_id))}</td>'
+                    f'<td>{_venue_cell(table.table_id, "Table", table.properties)}</td>'
+                    f'<td>{_venue_cell(floor_name(plan, table.zone_id), "Floor", floor_attributes(plan, table.zone_id))}</td>'
                     f'<td>{_text(_group_label(entry, totals))}</td><td>{people}</td>'
                     + cells + (f"<td>{_reasons(entry)}</td>" if include_reasons else "") + "</tr>"
                 )

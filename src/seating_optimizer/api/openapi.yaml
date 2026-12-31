@@ -59,7 +59,7 @@ paths:
   /v1/rules/catalog:
     get:
       operationId: listRuleShapes
-      summary: Retrieve the six available data-driven rule shapes
+      summary: Retrieve the supported legacy data-driven rule shapes
       responses:
         '200':
           description: Shape/parameter fields, supported modes, titles and default weights
@@ -86,6 +86,40 @@ paths:
                     modes: {type: array, items: {type: string}}
                     polarities: {type: array, items: {type: string, enum: [reward, penalty]}}
                     default_split_terms: {type: array, items: {$ref: '#/components/schemas/SplitQualityTerm'}}
+                    property_predicate:
+                      type: object
+                      additionalProperties: false
+                      required: [scopes, matches, defaults]
+                      properties:
+                        scopes: {type: array, items: {type: string, enum: [table, floor]}}
+                        matches: {type: array, items: {type: string, enum: [present, absent]}}
+                        defaults:
+                          type: object
+                          additionalProperties: false
+                          required: [property_scope, property_match]
+                          properties:
+                            property_scope: {type: string, const: table}
+                            property_match: {type: string, const: present}
+                    presets:
+                      type: array
+                      description: Optional data-only inactive condition drafts; the operator supplies the event rule ID and confirms the parameters before enabling.
+                      items:
+                        type: object
+                        additionalProperties: false
+                        required: [id, label, description, rule]
+                        properties:
+                          id: {type: string}
+                          label: {type: string}
+                          description: {type: string}
+                          rule:
+                            type: object
+                            required: [engine, mechanism, mode, enabled]
+                            not: {required: [id]}
+                            properties:
+                              engine: {type: string, enum: [intra, inter, venue, stage]}
+                              mechanism: {type: string}
+                              mode: {type: string, enum: [hard, soft, staged, mark]}
+                              enabled: {type: boolean, const: false}
   /v2/plan/status-capabilities:
     get:
       operationId: listPlanStatusCapabilities
@@ -620,10 +654,13 @@ components:
       required: [field]
       properties:
         subject: {type: string, enum: [guest, family, pair, table], default: guest}
-        field: {type: string, minLength: 1}
+        field:
+          type: string
+          minLength: 1
+          description: Guest attribute or a supported family aggregate, including party_size, min/max/any(numeric field) and any_tag(custom text field).
         op: {type: string, enum: ['==', '!=', '<', '<=', '>', '>=', in], default: '=='}
         value: {}
-        scope: {type: string, enum: [within, across]}
+        scope: {type: [string, 'null'], enum: [within, across, null]}
     SplitQualityTerm:
       type: object
       additionalProperties: false
@@ -633,6 +670,16 @@ components:
         polarity: {type: string, enum: [penalty, reward]}
         weight: {type: integer, minimum: 1, maximum: 1000000}
         priority: {type: integer, minimum: 1, maximum: 3}
+    RuleColor:
+      type: string
+      description: Presentation-only condition color token; auto derives the visual scope. Does not change solving.
+      enum: [auto, family, table, floor, global, neutral, blue, teal, green, amber, rose, purple]
+      default: auto
+    RuleIcon:
+      type: string
+      description: Presentation-only condition icon token; auto derives the visual type. Does not change solving.
+      enum: [auto, family, table, floor, people, pair, check, avoid, lock, priority, split, capacity, layout, star, info]
+      default: auto
     GenericRule:
       type: object
       additionalProperties: false
@@ -641,27 +688,46 @@ components:
         id: {type: string, minLength: 1}
         name: {type: string}
         description: {type: string}
+        color: {$ref: '#/components/schemas/RuleColor'}
+        icon: {$ref: '#/components/schemas/RuleIcon'}
         enabled: {type: boolean, default: true}
         engine: {type: string, enum: [intra, inter, venue, stage]}
         mechanism: {type: string, minLength: 1}
         mode: {type: string, enum: [hard, soft, staged, mark]}
         polarity: {type: [string, 'null'], enum: [reward, penalty, null]}
-        weight: {type: [integer, 'null'], minimum: 1}
-        criterion: {$ref: '#/components/schemas/GenericCriterion'}
+        weight: {type: [integer, 'null']}
+        criterion:
+          type: [object, 'null']
+          description: Validated against GenericCriterion for enabled rules. Inactive drafts preserve incomplete input without interpreting it.
         target: {type: [string, 'null']}
-        targets: {type: array, items: {type: string}}
-        relation: {type: string, enum: [together, apart]}
-        property: {type: [string, 'null']}
+        targets: {type: [array, 'null'], items: {type: string}}
+        relation: {type: [string, 'null'], enum: [together, apart, null]}
+        property: {type: [string, 'null'], description: Passive venue tag referenced by an explicit property rule.}
+        property_scope: {type: string, enum: [table, floor], default: table, description: Select the canonical table or its canonical floor tags for a property rule.}
+        property_match: {type: string, enum: [present, absent], default: present, description: Match or avoid the selected passive tag; both are explicit rule data.}
         table: {type: [string, 'null']}
-        zones: {type: array, items: {type: string}}
-        tiers: {type: array, items: {type: object}}
-        conditions: {type: array, items: {type: object}}
-        exclusions: {type: array, items: {type: string}}
-        grade: {type: [integer, 'null'], minimum: 1}
-        selector: {type: string, enum: [direct, criterion]}
+        zones: {type: [array, 'null'], items: {type: string}}
+        tiers: {type: [array, 'null'], items: {type: object}}
+        conditions: {type: [array, 'null'], items: {type: object}}
+        exclusions: {type: [array, 'null'], items: {type: string}}
+        grade: {type: [integer, 'null']}
+        selector: {type: [string, 'null'], enum: [direct, criterion, null]}
         unit: {type: [string, 'null']}
         split_terms: {type: [array, 'null'], items: {$ref: '#/components/schemas/SplitQualityTerm'}}
         legacy_source: {type: [object, 'null']}
+      allOf:
+        - if:
+            required: [enabled]
+            properties:
+              enabled: {const: false}
+          else:
+            properties:
+              weight: {type: [integer, 'null'], minimum: 1}
+              grade: {type: [integer, 'null'], minimum: 1}
+              criterion:
+                anyOf:
+                  - {$ref: '#/components/schemas/GenericCriterion'}
+                  - {type: 'null'}
     GenericProblem:
       type: object
       additionalProperties: false
@@ -709,6 +775,14 @@ components:
           type: object
           description: Human-readable floor names keyed by the stable zone IDs used for references.
           additionalProperties: {type: string}
+        zone_properties:
+          type: object
+          description: Canonical solved floor attributes keyed by stable zone ID, independent of drawing geometry. Older plans omit this field.
+          default: {}
+          additionalProperties:
+            type: array
+            uniqueItems: true
+            items: {type: string, minLength: 1}
         score_breakdown: {type: array, items: {$ref: '#/components/schemas/ScoreItem'}}
         pattern_matches:
           type: array
@@ -746,6 +820,12 @@ components:
       properties:
         id: {type: string}
         name: {type: string}
+        properties:
+          type: array
+          description: Canonical passive floor tags; never create a score or constraint unless an enabled rule references them.
+          default: []
+          uniqueItems: true
+          items: {type: string, minLength: 1}
     Table:
       type: object
       additionalProperties: false
@@ -794,6 +874,12 @@ components:
         zone_id: {type: string}
         width: {type: number, exclusiveMinimum: 0, maximum: 10000}
         height: {type: number, exclusiveMinimum: 0, maximum: 10000}
+        properties:
+          type: array
+          description: Portable mirror of Zone.properties. Canonical zone tags govern solver semantics.
+          default: []
+          uniqueItems: true
+          items: {type: string, minLength: 1}
         room_outline:
           description: Optional simple room polygon in canvas coordinates. Must enclose nonzero area, remain within the canvas, not self-intersect, and contain the entire bounding rectangle of each table.
           type: [array, 'null']
@@ -840,6 +926,7 @@ components:
         content_base64: {type: string, contentEncoding: base64}
     LayoutImportRequest:
       type: object
+      description: Supply neither venue list for new geometry, just zones to preserve omitted known floor tags during geometry import, or both zones and tables for full reference validation. Explicit imported tags (including empty arrays) remain authoritative for the portable geometry; tables without zones are invalid.
       required: [files]
       properties:
         files:
@@ -936,6 +1023,7 @@ components:
         requires_chair: {type: boolean, default: true, description: False only for an explicitly declared lap infant; the person is still assigned and exported.}
         attributes:
           type: object
+          description: Scalar guest values. Text may carry comma-delimited tags normalized to a readable deduplicated scalar, while numeric and boolean values retain their types.
           additionalProperties: {type: [string, number, boolean]}
     Rule:
       type: object
@@ -945,6 +1033,8 @@ components:
         id: {type: string}
         name: {type: string, default: '', description: Optional rule-instance label; falls back to id in displays.}
         description: {type: string, default: '', description: Optional operator-authored instance note, separate from catalog type description.}
+        color: {$ref: '#/components/schemas/RuleColor'}
+        icon: {$ref: '#/components/schemas/RuleIcon'}
         enabled: {type: boolean, default: true, description: An absent value means enabled. False removes this instance from solver constraints, scores, and explanations without deleting its configuration.}
         shape:
           type: string
@@ -1038,7 +1128,7 @@ components:
         guest_ids: {type: array, items: {type: string}}
         guest_names: {type: array, items: {type: string}}
         guest_attributes:
-          description: Imported attributes aligned with guest_ids and guest_names.
+          description: Canonical scalar guest attributes aligned with guest_ids and guest_names; comma-delimited text is preserved as a readable scalar.
           type: array
           items:
             type: object
@@ -1078,6 +1168,12 @@ components:
         capacity: {type: integer}
         occupied: {type: integer}
         empty_seats: {type: integer}
+        properties:
+          type: array
+          description: Canonical solved table attributes for presentation, independent of geometry.
+          default: []
+          uniqueItems: true
+          items: {type: string, minLength: 1}
     PriorityMark:
       type: object
       additionalProperties: false
@@ -1116,6 +1212,14 @@ components:
           type: object
           description: Human-readable floor names keyed by the stable zone IDs used for references.
           additionalProperties: {type: string}
+        zone_properties:
+          type: object
+          description: Canonical solved floor attributes keyed by stable zone ID, independent of drawing geometry. Older plans omit this field.
+          default: {}
+          additionalProperties:
+            type: array
+            uniqueItems: true
+            items: {type: string, minLength: 1}
         score_breakdown: {type: array, items: {$ref: '#/components/schemas/ScoreItem'}}
         pattern_matches:
           type: array

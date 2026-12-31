@@ -1,22 +1,54 @@
-# Table properties and guest-driven needs (issue #9)
+# Venue and guest attributes (issue #9)
 
-A table can carry **passive free-form tags** such as `accessible`, `aisle-edge`, `quiet`, or `near-exit`. A tag has **no score, priority or weight of its own**. The optimizer only consults a table's tags if a **guest-need rule** references one of them. Unreferenced tags do not affect scores, placements, or explanations.
+A floor or table can carry **passive free-form tags** such as `accessible`,
+`aisle-edge`, `quiet`, or `near-exit`. A guest can carry arbitrary scalar
+attributes such as language, mobility, age, or registration-specific labels.
+A tag has **no score, priority or weight of its own**. The optimizer only
+consults attributes when an enabled rule references them. Unreferenced tags
+do not affect scores, placements, or explanations.
 
 ## Portable JSON and the UI
 
-The authoritative solver-facing property list is `Problem.tables[].properties` (optional list of strings, default `[]`). The portable venue-layout JSON can also embed the same list in `layout.floors[].tables[].properties`. The visual editor synchronizes both arrays when importing a layout file and whenever the operator edits table tags.
+Canonical venue tags are `Problem.zones[].properties` for floors/rooms and
+`Problem.tables[].properties` for tables (optional string lists, default
+`[]`). A complete portable layout mirrors these in
+`layout.floors[].properties` and `layout.floors[].tables[].properties`.
+The corresponding zone/table is the single authority for rule semantics;
+geometry is not an independent scoring store. A floor property is not
+automatically a property of all its tables. Choose the floor or table scope
+in a rule. Full configuration validation checks both copies.
 
-Tags can be entered when creating a table or edited later using the **Table tags (comma-separated)** field, without importing guests. For example:
+Text guest attributes remain scalar-compatible, so a custom field may carry
+one or several comma-delimited values. For example
+`" English, Greek, english "` is stored as `"English, Greek"`. Outer spaces
+and empty components are removed; duplicate text tokens retain the first
+spelling, using case-insensitive comparison. Numeric and boolean values keep
+their types; missing values are not automatically false or zero. Attribute
+keys are operator-defined, not a closed list of languages or needs. The
+existing attribute names, values, and venue tags are offered as suggestions;
+an operator can add a custom value. Enter or edit these attributes before
+activating any relevant rule.
+
+Example configuration data (a text attribute belongs on the guest record;
+floor/table tags are their separate lists):
 
 ```json
 {
-  "zones": [{"id": "hall", "name": "Main hall"}],
+  "zones": [
+    {"id": "hall", "name": "Main hall", "properties": ["step-free"]}
+  ],
   "tables": [
-    {"id": "A", "zone_id": "hall", "capacity": 4, "properties": ["accessible", "aisle-edge"]},
+    {"id": "A", "zone_id": "hall", "capacity": 4,
+     "properties": ["accessible", "aisle-edge"]},
     {"id": "B", "zone_id": "hall", "capacity": 6, "properties": ["quiet"]}
+  ],
+  "guests": [
+    {"id": "one", "name": "Example guest",
+     "attributes": {"language": "English, Greek", "mobility": "wheelchair"}}
   ],
   "layout": {"floors": [{
     "zone_id": "hall", "width": 400, "height": 300,
+    "properties": ["step-free"],
     "tables": [
       {"table_id": "A", "x": 20, "y": 20, "width": 140, "height": 110,
        "properties": ["accessible", "aisle-edge"]},
@@ -27,40 +59,89 @@ Tags can be entered when creating a table or edited later using the **Table tags
 }
 ```
 
-The `/v1/layouts/import` endpoint round-trips the layout-side tags. Only a complete solve request supplies the table-side tags, and only those are used by the solver. Keep both copies synchronized when writing directly against the API.
+The `/v1/layouts/import` endpoint accepts standalone JSON layout or numbered
+SVG geometry. If geometry omits a known floor's properties, existing zones
+may be supplied as a fallback; explicit imported values, including an empty
+list, remain explicit edits. Supplying zones and tables also checks all
+drawing references. Only a complete solve includes canonical Zone and Table
+records. A directly submitted layout mirror is not an independent source of
+rule facts. Templates saved/loaded through the configuration endpoints
+include both canonical venue records and all geometry; guest records and
+their private fields are not added to a guest-independent venue template.
 
-Named configuration templates from PR #10 capture both the table definitions and the complete venue layout. Consequently, once the changes are combined, their existing save/load, duplication and full JSON export/import workflows carry tags without any template-only rules or scores. This PR remains independent and targets `main`; #10 is not merged as of authoring.
+Venue tags are trimmed and stored with their original capitalization.
+Blank or duplicate case-insensitive tags are rejected in the API lists.
 
-## Guest-need rule
+## Generic guest/family-to-venue rules
 
-Add a rule of shape `table_property_need` with parameters:
+The v2 rule registry supports property rules with an explicit
+`property_scope` of `table` (the compatibility default) or `floor`, and
+`property_match` of `present` (the compatibility default) or `absent`.
+Both are rule configuration, not hidden venue behavior. The match criterion
+may select a guest scalar/text token, a family aggregate (for example
+`party_size`, numeric `min/max/any(field)`, or textual
+`any_tag(custom field)`) as supported by the generic rule catalog. A hard
+venue requirement constrains every portion of a matching party, including
+splits. A given property's meaning does not depend on its spelling in a
+particular installation.
 
-- `attribute` (required): guest attribute, e.g. `mobility`
-- `value` (optional): e.g. `wheelchair`. If omitted, any guest with that attribute qualifies.
-- `property` (required): table tag, e.g. `accessible`.
-
-Choose **Prefer** (soft) with a positive integer weight, or **Require** (hard) with no weight:
+For example, require a step-free floor for a party with a member whose
+mobility attribute includes the value wheelchair:
 
 ```json
 {
-  "id": "wheelchair-access",
-  "shape": "table_property_need",
-  "mode": "soft",
-  "weight": 7,
-  "parameters": {
-    "attribute": "mobility",
-    "value": "wheelchair",
-    "property": "accessible"
-  }
+  "id": "step-free-requirement",
+  "name": "Step-free access",
+  "engine": "venue",
+  "mechanism": "property_need",
+  "mode": "hard",
+  "enabled": true,
+  "criterion": {"subject": "guest", "field": "mobility",
+                "op": "==", "value": "wheelchair"},
+  "property_scope": "floor",
+  "property_match": "present",
+  "property": "step-free"
 }
 ```
 
-**Prefer:** Every matching guest earns **exactly 7 points** when their family/group is at a table with the `accessible` tag. A matching guest at an untagged table earns zero from this rule and contributes a 7-point missed preference to the compromises report. A family is never split, and members who do not have the specified need do not generate extra points.
+An explicit `absent` rule instead avoids a tagged floor or table. A soft
+`property_need` charges its configured penalty for the affected guests when
+the need is unmet; `property_fit` supports a configured positive placement
+reward. These are not additional scores derived from tag presence. The
+catalog may suggest historical condition drafts and parameters; drafts stay
+inactive until the operator explicitly completes and enables them. There is
+no default rule instance triggered merely by a venue, guest attribute, or
+preset existing.
 
-**Require:** Every group containing at least one matching guest must be assigned to a tagged table. If no tagged table has sufficient capacity, the result is `infeasible` and its `conflicting_constraints` identifies the hard rule (and any relevant capacity assumptions). The optimizer does **not** silently violate the hard need or claim a feasible plan.
+**Legacy compatibility:** version-1 `table_property_need` still has its
+existing `attribute`, optional `value`, and `property` parameters. Its soft
+rule earns points for a matching tagged table; its hard rule requires the
+tag. The existing v1-to-v2 migration records the original rule in its
+provenance and uses the established v2 `property_need` penalty for an unmet
+need (the score baseline differs from a v1 reward). This change does not
+introduce a new implicit score or silently rewrite legacy rule parameters.
+Rules without the new v2 scope/match fields default to table presence.
+Complete old venue files without any property fields remain valid.
 
-Tag comparison is case-insensitive; tag names are stored with their original capitalization after trimming outer whitespace. Empty or duplicate tags are rejected.
+## Solved plan and prints
 
-## Compatibility
+A public solve or reassignment result snapshots the canonical facts in
+`Plan.zone_properties` (by stable zone ID) and
+`Plan.tables[].properties`, alongside `zone_names` and any optional
+geometry. The output geometry mirrors the canonical tags without modifying
+the original input. JSON retains the exact normalized guest scalars and
+all venue data.
 
-All tag fields are optional. A legacy venue or problem without properties behaves exactly as before. Existing rule types and the floor-map and table-card renderers are unchanged. The API continues to be headless: the UI adds no scoring logic.
+Text and operator HTML lists include labelled floor/table attributes when
+present. Interactive table/floor views use the solved snapshot, not an
+unsolved venue draft. SVG maps carry descriptive venue metadata without
+crowding the drawings; PDF maps use a bounded legend, and table cards add
+venue labels only where they fit without shrinking or omitting guest names.
+Full metadata is always available in the JSON and HTML lists. Ordinary
+printouts do **not** expose arbitrary guest attributes: select the desired
+guest fields explicitly in the existing print settings. Rule explanations
+remain restricted to the configured considerations that applied to the
+placement.
+
+Capacity remains a structural hard ceiling, and the software never chooses
+who should remain unseated. Unmet hard rules require a human decision.
