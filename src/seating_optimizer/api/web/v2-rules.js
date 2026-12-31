@@ -263,14 +263,16 @@ function placePropertyLabel(rule,tag) {
 function propertySummary(rule,state) {
   const scope=propertyScope(rule), match=propertyMatch(rule);
   const c=rule.criterion;
-  const actor=exactFamily(c)&&c.value?"Family "+criterionText(c,state):
+  const named=exactFamily(c)&&Boolean(c.value);
+  const family=named?criterionText(c,state):"";
+  const actor=named?(/\bfamily\b/i.test(family)?family:"Family "+family):
     c?.field?(c.subject==="family"||c.field==="party"?"Families where ":"Guests where ")+criterionText(c,state):"Choose who this rule applies to";
   const place=rule.property?(scope==="floor"?"floors":"tables")+" "+(match==="absent"?"without ":"with ")+placePropertyLabel(rule,rule.property):
     "choose a "+scope+" property";
   if(!rule.property || !c?.field || c.field==="party" && !c.value) return actor+" · "+place;
-  if(rule.mode==="hard") return actor+" → must sit "+(scope==="floor"?"on ":"at ")+place;
-  if(rule.mechanism==="property_fit") return actor+" → reward placements "+(scope==="floor"?"on ":"at ")+place;
-  return actor+" → prefer "+place+" (penalize conflicts)";
+  if(rule.mode==="hard") return actor+" must sit "+(scope==="floor"?"on ":"at ")+place;
+  if(rule.mechanism==="property_fit") return actor+(named?" earns":" earn")+" points once if any of their members sit "+(scope==="floor"?"on ":"at ")+place;
+  return actor+" should sit "+(scope==="floor"?"on ":"at ")+place+" to avoid a penalty";
 }
 
 function parties(guests) {
@@ -344,25 +346,183 @@ export function createGenericRule(spec, state, preset=null) {
   }
   return rule;
 }
+const RULE_CHUNKS = [
+  ["who", "Who"], ["where", "Where / with whom"], ["strength", "Strength & look"]
+];
+const sentence = value => String(value).trim().replace(/[.]+$/, "") + ".";
+const namesOf = (values, labels, missing) => (values || []).map(id=>labels.get(id)||missing).join(", ");
+const floorNames = state => new Map(state.zones.map(z=>[z.id,z.name]));
+const tableNames = state => new Map(state.tables.map(t=>[t.id,t.name||t.id]));
+const familyNames = state => new Map(parties(state.guests));
+function directFamilyName(id,state,names=familyNames(state)) {
+  if(names.has(id))return names.get(id);
+  // Older direct rules can point to an exact guest ID/name rather than the
+  // group key. Only display a family when that alias resolves unambiguously.
+  const matching=new Set(state.guests.filter(g=>g.id===id||g.name===id)
+    .map(g=>g.group_id||"guest:"+g.id));
+  return matching.size===1?names.get([...matching][0]):undefined;
+}
+const pairScope = rule => rule.criterion?.scope || (rule.mechanism==="own_attribute_grouping"?"within":"all");
+const conditionFacts = {
+  groups_at_table:"family groups", occupied_seats:"occupied chairs", empty_seats:"empty chairs"
+};
+function patternText(condition,state) {
+  const fact=condition.fact==="count"?"the guest count ("+criterionText(condition.criterion,state)+")":
+    "the number of "+(conditionFacts[condition.fact] || "matching seats");
+  return fact+" "+(OPERATORS[condition.op]||"matches")+" "+(condition.value ?? "a count");
+}
+function propertyWhere(rule) {
+  const scope=propertyScope(rule);
+  return rule.property?(scope==="floor"?"Floors":"Tables")+" "+
+    (propertyMatch(rule)==="absent"?"without ":"with ")+placePropertyLabel(rule,rule.property):
+    "Choose a "+scope+" property";
+}
+function splitTermsText(rule) {
+  const terms=rule.split_terms || [];
+  const first=terms.length?Math.min(...terms.map(term=>term.priority)):null;
+  const priority=terms.filter(term=>term.priority===first)
+    .map(term=>SPLIT_TERM_LABELS[term.metric]?.toLowerCase()).filter(Boolean).join(" and ");
+  return priority?"Evaluate "+priority+" first":"Choose ranked split-quality terms";
+}
 function summary(rule,state) {
   const c=rule.criterion;
-  const partyNames = new Map(parties(state.guests));
-  const partyName = id=>partyNames.get(id) || state.guests.find(g=>g.id===id || g.name===id)?.name || "Unavailable family";
-  if (rule.targets) return rule.targets.every(Boolean)?
-    rule.targets.map(partyName).join(rule.relation==="apart"?" apart from ":" with "):"Choose two families";
-  if (rule.mechanism==="locked_assignment" && (!rule.target || !rule.table))
-    return "Choose a family and table";
-  if (rule.target && rule.selector!=="criterion")
-    return partyName(rule.target)+(rule.table?" → "+(state.tables.find(t=>t.id===rule.table)?.name || rule.table):"");
-  if (rule.conditions) return rule.conditions.length+" table condition"+(rule.conditions.length===1?"":"s")+" · all must match";
-  if(propertyRule(rule)) return propertySummary(rule,state);
-  const parts=[];
-  if (c || NEEDS_CRITERION.has(rule.mechanism)) parts.push(criterionText(c,state));
-  if (rule.mechanism==="placement_by_criterion")
-    parts.push(rule.zones?.length?rule.zones.map(id=>state.zones.find(z=>z.id===id)?.name || "Unavailable floor").join(", "):
-      "Choose at least one floor");
-  if (rule.mechanism==="priority_mark") parts.push("Grade "+rule.grade);
-  return parts.join(" · ") || TERM_UNITS[rule.mechanism] || LABELS[rule.mechanism] || rule.mechanism.replaceAll("_"," ");
+  const families=familyNames(state), tables=tableNames(state), floors=floorNames(state);
+  const family=id=>directFamilyName(id,state,families)||"Unavailable family";
+  const preference=(required, soft)=>rule.mode==="hard"?required:soft;
+  if (propertyRule(rule)) return sentence(propertySummary(rule,state));
+  switch(rule.mechanism) {
+    case "locked_assignment":
+      return sentence(rule.target&&rule.table?"Seat "+family(rule.target)+" at "+(tables.get(rule.table)||"an unavailable table"):
+        "Choose a family and table");
+    case "pair_relation": {
+      if(!rule.targets?.[0] || !rule.targets?.[1])return "Choose two families.";
+      const [a,b]=rule.targets.map(family);
+      const should=rule.relation==="apart"?a+" apart from "+b:a+" together with "+b;
+      return sentence(preference("Seat "+should,"Prefer seating "+should));
+    }
+    case "placement_by_criterion": {
+      const match=criterionText(c,state);
+      const places=namesOf(rule.zones,floors,"Unavailable floor");
+      return sentence(!places?match+"; choose at least one floor":
+        preference("Seat matching guests on ","Prefer seating matching guests on ")+places+" ("+match+")");
+    }
+    case "tiered_placement": {
+      const choices=(rule.tiers||[]).flatMap(tier=>{
+        const places=[namesOf(tier.zones,floors,"Unavailable floor"),namesOf(tier.tables,tables,"Unavailable table")].filter(Boolean);
+        return places.length?[places.join(" or ")]:[];
+      });
+      return sentence(rule.target&&choices.length?"Try seating "+family(rule.target)+" at "+choices.join(", then "):
+        "Choose a family and ranked placements");
+    }
+    case "priority_mark": {
+      const selected=rule.selector==="criterion"?criterionText(c,state):rule.target?family(rule.target):"Choose a family";
+      return sentence("Use seating grade "+(rule.grade||1)+" for "+selected);
+    }
+    case "table_pattern": {
+      const conditions=rule.conditions||[];
+      const first=conditions[0];
+      if(!first)return "Choose the facts a table should match.";
+      return sentence((rule.polarity==="penalty"?"Penalize":"Reward")+" each table where "+patternText(first,state)+
+        (conditions.length>1?" and "+(conditions.length-1)+" other condition"+(conditions.length===2?"":"s")+" match":""));
+    }
+    case "criterion_pairs":
+    case "own_attribute_grouping": {
+      const selected=criterionText(c,state);
+      if(!c?.field)return rule.mechanism==="own_attribute_grouping"?
+        "Choose an attribute to compare within families.":"Choose an attribute to compare between guests.";
+      const scope=pairScope(rule)==="within"?"within families":pairScope(rule)==="across"?"across families":"among all guests";
+      const effect=rule.mode==="hard"?(rule.polarity==="penalty"?"Forbid unwanted mixing":"Require matching pairs together"):
+        rule.polarity==="penalty"?"Penalize unwanted mixing":"Reward matching pairs";
+      return sentence(effect+" "+scope+" ("+selected+")");
+    }
+    case "companionship": {
+      const exclusions=namesOf(rule.exclusions,families,"Unavailable family");
+      return sentence("Discourage lone families on a floor when other floors are used"+(exclusions?", except "+exclusions:""));
+    }
+    case "split_quality": return sentence(splitTermsText(rule)+" when ranking split families");
+    case "split_term": return "Discourage each additional table occupied by the same family.";
+    case "split_mixing_term": return "Discourage sharing a split family’s tables with other families.";
+    case "holes_term": return sentence((rule.polarity==="reward"?"Reward":"Discourage")+" empty chairs at occupied tables");
+    default:return sentence(LABELS[rule.mechanism]||String(rule.mechanism||"Rule").replaceAll("_"," "));
+  }
+}
+function chunkSummaries(rule,state,spec) {
+  const families=familyNames(state), tables=tableNames(state), floors=floorNames(state);
+  const target=rule.mechanism==="pair_relation"?rule.targets?.[0]:rule.target;
+  const selected=target?(directFamilyName(target,state,families)||"Unavailable family"):"Choose a family";
+  const direct=["pair_relation","locked_assignment","tiered_placement"].includes(rule.mechanism) ||
+    rule.mechanism==="priority_mark" && rule.selector!=="criterion";
+  let who=direct?selected:rule.criterion?criterionText(rule.criterion,state):
+    rule.mechanism==="table_pattern"||rule.mechanism==="holes_term"?"No specific family":"All families";
+  if(rule.mechanism==="companionship"&&rule.exclusions?.length)
+    who="All except "+namesOf(rule.exclusions,families,"Unavailable family");
+  let where="No specific place selected";
+  if(propertyRule(rule))where=propertyWhere(rule);
+  else if(rule.mechanism==="pair_relation"){
+    const other=rule.targets?.[1];
+    where=other?(rule.relation==="apart"?"Apart from ":"Together with ")+(directFamilyName(other,state,families)||"Unavailable family"):
+      "Choose the other family";
+  }else if(rule.mechanism==="locked_assignment")where=rule.table?(tables.get(rule.table)||"Unavailable table"):"Choose a table";
+  else if(rule.mechanism==="placement_by_criterion")where=namesOf(rule.zones,floors,"Unavailable floor")||"Choose floors";
+  else if(rule.mechanism==="tiered_placement") {
+    const tiers=rule.tiers||[];
+    const first=[namesOf(tiers[0]?.zones,floors,"Unavailable floor"),namesOf(tiers[0]?.tables,tables,"Unavailable table")]
+      .filter(Boolean).join(" or ");
+    where=first?"First: "+first+(tiers.length>1?" · "+tiers.length+" tiers":""):"Choose places in each tier";
+  }else if(rule.mechanism==="table_pattern"){
+    const conditions=rule.conditions||[];
+    where=conditions.length?String(conditions.length)+" table condition"+(conditions.length===1?"":"s")+" · all must match":
+      "Choose table conditions";
+  }else if(rule.mechanism==="companionship")where="Current floors";
+  else if(rule.mechanism==="criterion_pairs"||rule.mechanism==="own_attribute_grouping")
+    where=pairScope(rule)==="within"?"Pairs within families":pairScope(rule)==="across"?
+      "Pairs across families":"All guest pairs";
+  let strength=MODE_LABELS[rule.mode]||"Choose strength";
+  if(rule.mechanism==="split_quality")strength="Ranked points · "+splitTermsText(rule);
+  else if(rule.mechanism==="priority_mark")strength="Seating order · grade "+(rule.grade||1);
+  else if(rule.mode==="hard"&&HARD_PAIR_POLARITY.has(rule.mechanism))
+    strength=HARD_POLARITY_LABELS[rule.polarity]||strength;
+  else if(rule.mode==="soft"&&polarities(spec).includes(rule.polarity)&&Number.isSafeInteger(rule.weight)&&rule.weight>0)
+    strength=(rule.polarity==="penalty"?"Penalty · −":"Reward · +")+rule.weight+" pt"+(rule.weight===1?"":"s");
+  return {who,where,strength};
+}
+function matchCounts(rule,state) {
+  // Count only exact selectors against loaded records (not future
+  // assignments or solver eligibility). Avoid reimplementing criterion,
+  // occupancy, capacity, or Unicode case-folding semantics in the browser.
+  const bits=[];
+  const names=familyNames(state), exact=exactFamily(rule.criterion)?rule.criterion.value:null;
+  const target=["locked_assignment","tiered_placement"].includes(rule.mechanism)||
+    rule.mechanism==="priority_mark" && rule.selector!=="criterion"?rule.target:exact;
+  if(target&&names.has(target))bits.push("1 matching family");
+  const count=(n,label)=>bits.push(n+" matching "+label+(n===1?"":"s"));
+  if(rule.mechanism==="locked_assignment"&&rule.table&&state.tables.length)
+    count(state.tables.some(t=>t.id===rule.table)?1:0,"table");
+  if(rule.mechanism==="placement_by_criterion"&&rule.zones?.length&&state.zones.length){
+    const selected=new Set(rule.zones);
+    count(state.zones.filter(z=>selected.has(z.id)).length,"floor");
+  }
+  if(propertyRule(rule)&&rule.property) {
+    const scope=propertyScope(rule),match=propertyMatch(rule);
+    const places=scope==="floor"?state.zones:state.tables;
+    const tag=rule.property.trim();
+    const ascii=text=>typeof text==="string"&&/^[ -~]+$/.test(text);
+    if(places.length&&ascii(tag)&&["floor","table"].includes(scope)&&["present","absent"].includes(match)&&
+        places.every(place=>place.properties==null || Array.isArray(place.properties)&&place.properties.every(ascii))) {
+      const expected=tag.toLowerCase();
+      count(places.filter(place=>{
+        const present=scope==="table"&&expected==="small_group_priority"?place.small_group_priority===true:
+          (place.properties||[]).some(tag=>tag.toLowerCase()===expected);
+        return match==="present"?present:!present;
+      }).length,scope);
+    }
+  }
+  return bits.length?"Loaded data: "+bits.join(" · "):"";
+}
+function ruleMatches(rule,state,preview) {
+  const filter=(state.ruleQuery || "").trim().toLocaleLowerCase();
+  return !filter || [displayRuleName(rule),rule.description,rule.mechanism,preview ?? summary(rule,state)]
+    .some(value=>String(value||"").toLocaleLowerCase().includes(filter));
 }
 function criterionIssue(c, guests) {
   if (!c?.field?.trim()) return "Choose a criterion field.";
@@ -557,7 +717,7 @@ function criterionEditor(criterion, state, changed, options={}) {
         changed(next);
       },key("criterion-op")));
   if (options.scope && criterion.subject==="guest")
-    row.append(pick("Pair scope",[["within","Within families"],["across","Across families"],
+    (options.scopePanel||row).append(pick("Pair scope",[["within","Within families"],["across","Across families"],
       ...(options.allScope?[["all","All guest pairs"]]:[])],
       criterion.scope || (options.allScope?"all":"within"),value=>{
         const next={...criterion};
@@ -609,19 +769,23 @@ function multi(label,choices,values,change) {
   return fieldset;
 }
 function mechanismFields(rule,state,changed) {
-  const region=node("div","rule-fields");
+  const who=node("div","rule-fields"),where=node("div","rule-fields"),strength=node("div","rule-fields");
   const commit=(field,value)=>{rule[field]=value;changed();};
-  const namedParties=parties(state.guests);
+  const namedParties=parties(state.guests),namedPartiesById=new Map(namedParties);
+  const familyOptions=current=>{
+    const alias=current&&!namedPartiesById.has(current)&&directFamilyName(current,state,namedPartiesById);
+    return alias?[...namedParties,[current,alias+" (saved target)"]]:namedParties;
+  };
   const locations=state.zones.map(z=>[z.id,z.name]);
   const floorNames=new Map(locations);
   const tables=state.tables.map(t=>[t.id,(t.name || t.id)+" · "+(floorNames.get(t.zone_id) || "Unnamed floor")]);
   const criterion=(options)=>criterionEditor(rule.criterion || makeCriterion(),
     state,value=>commit("criterion",value),options);
-  const fromGroups=()=>choose("Family",namedParties,rule.target,
+  const fromGroups=()=>choose("Family",familyOptions(rule.target),rule.target,
     value=>commit("target",value),"rule-target","Choose a family");
   switch(rule.mechanism) {
     case "split_quality":
-      region.append(node("p","muted","Priority 1 is evaluated first. Terms at the same priority are added together. Chairs and sharing are counted only for split families."));
+      strength.append(node("p","muted","Priority 1 is evaluated first. Terms at the same priority are added together. Chairs and sharing are counted only for split families."));
       for (const term of rule.split_terms || []) {
         const label=SPLIT_TERM_LABELS[term.metric];
         const fields=node("fieldset","split-term");
@@ -637,19 +801,20 @@ function mechanismFields(rule,state,changed) {
           pick(label+" priority",[[1,"1 · First"],[2,"2 · Second"],[3,"3 · Third"]],term.priority,value=>{
             term.priority=Number(value);changed();
           })));
-        region.append(fields);
+        strength.append(fields);
       }
       break;
     case "own_attribute_grouping":
     case "criterion_pairs":
-      region.append(criterion({guestOnly:true,scope:true,allScope:rule.mechanism==="criterion_pairs"}));break;
+      who.append(criterion({guestOnly:true,scope:true,scopePanel:where,allScope:rule.mechanism==="criterion_pairs"}));break;
     case "placement_by_criterion":
-      region.append(criterion(),multi(rule.mode==="hard"?"Allowed floors":"Preferred floors",locations,rule.zones,v=>commit("zones",v)));break;
+      who.append(criterion());
+      where.append(multi(rule.mode==="hard"?"Allowed floors":"Preferred floors",locations,rule.zones,v=>commit("zones",v)));break;
     case "property_fit":
     case "property_need": {
       const spec=(state.catalog || []).find(item=>item.engine===rule.engine&&item.mechanism===rule.mechanism);
       const predicate=propertyPredicate(spec);
-      region.append(criterion({familyOnly:rule.mechanism==="property_fit",allowExactFamily:true,
+      who.append(criterion({familyOnly:rule.mechanism==="property_fit",allowExactFamily:true,
         exactFamilyHint:rule.mechanism==="property_fit"?
           "Earn the reward once for this family if any occupied portion satisfies the place condition.":
           rule.mode==="hard"?"Every occupied portion of this family must satisfy the place condition.":
@@ -665,7 +830,7 @@ function mechanismFields(rule,state,changed) {
       const select=choose(name,known.map(tag=>[tag,scope==="table"&&attributeKey(tag)==="small_group_priority"?
         "Small-party priority":fieldLabel(tag)]),rule.property,v=>commit("property",v),
         "rule-property","Choose a "+scope+" property");
-      region.append(line(scopePicker,matchPicker,select));
+      where.append(line(scopePicker,matchPicker,select));
       const problem=node("p","problem");problem.hidden=true;problem.setAttribute("role","status");
       const custom=edit("Or type a new place attribute",rule.property||"",raw=>{
         // An existing literal tag can contain a comma; preserve it exactly.
@@ -676,27 +841,27 @@ function mechanismFields(rule,state,changed) {
         commit("property",tokens[0]||"");
       });
       const input=custom.querySelector("input");input.id="rule-property-custom";
-      region.append(custom,attachAttributeSuggestions(input,"rule-property-suggestions",normalizeTags([...known,...attributeVocabulary(state)])),problem,
-        node("p","muted rule-composition-hint",propertySummary(rule,state)));
+      where.append(custom,attachAttributeSuggestions(input,"rule-property-suggestions",normalizeTags([...known,...attributeVocabulary(state)])),problem);
       if(scope==="table"&&attributeKey(rule.property||"")==="small_group_priority")
-        region.append(node("p","muted","Small-party priority is the existing table marker, not an ordinary attribute tag. Configure the marker in the table editor."));
+        where.append(node("p","muted","Small-party priority is the existing table marker, not an ordinary attribute tag. Configure the marker in the table editor."));
       if(rule.property&&!rulePropertyVocabulary(state,rule,false).some(tag=>attributeKey(tag)===attributeKey(rule.property)))
-        region.append(node("p","muted",propertyMatch(rule)==="absent"?
+        where.append(node("p","muted",propertyMatch(rule)==="absent"?
           "No "+scope+" currently has this attribute, so the absence condition is satisfied everywhere for now.":
           "No "+scope+" currently has this attribute. Assign it in the venue map before expecting a match; a requirement may otherwise have no valid place."));
       break;
     }
     case "pair_relation":
-      region.append(line(choose("First family",namedParties,rule.targets?.[0],v=>{
+      who.append(choose("First family",familyOptions(rule.targets?.[0]),rule.targets?.[0],v=>{
         commit("targets",[v,rule.targets?.[1] || ""]);
-      },undefined,"Choose a family"),choose("Second family",namedParties,rule.targets?.[1],v=>{
+      },"rule-first-family","Choose a family"));
+      where.append(line(choose("Second family",familyOptions(rule.targets?.[1]),rule.targets?.[1],v=>{
         commit("targets",[rule.targets?.[0] || "",v]);
-      },undefined,"Choose a different family"),pick("Relation",[["together","Together"],["apart","Apart"]],rule.relation,v=>commit("relation",v))));
-      if(rule.relation==="together") region.append(node("p","muted rule-unit",
+      },"rule-second-family","Choose a different family"),pick("Relation",[["together","Together"],["apart","Apart"]],rule.relation,v=>commit("relation",v))));
+      if(rule.relation==="together") where.append(node("p","muted rule-unit",
         "Together means the same table when the linked families fit. An oversized linked group may use connected adjacent tables."));
       break;
     case "tiered_placement": {
-      region.append(fromGroups());
+      who.append(fromGroups());
       (rule.tiers||[]).forEach((tier,index)=>{
         const tierRow=node("fieldset","tier-row");tierRow.append(node("legend","","Tier "+(index+1)));
         tierRow.append(multi("Floors",locations,tier.zones,v=>{tier.zones=v;changed();}),
@@ -707,35 +872,36 @@ function mechanismFields(rule,state,changed) {
           button("↓","Move tier down",()=>{if(index<rule.tiers.length-1){
             [rule.tiers[index],rule.tiers[index+1]]=[rule.tiers[index+1],rule.tiers[index]];changed();}}),
           button("×","Remove tier",()=>{if(rule.tiers.length>1){rule.tiers.splice(index,1);changed();}})
-        ));region.append(tierRow);
+        ));where.append(tierRow);
       });
-      region.append(button("+","Add placement tier",()=>{rule.tiers.push({zones:[],tables:[]});changed();},
+      where.append(button("+","Add placement tier",()=>{rule.tiers.push({zones:[],tables:[]});changed();},
         "secondary small"));break;
     }
     case "locked_assignment":
-      region.append(line(fromGroups(),choose("Table",tables,rule.table,v=>commit("table",v),
-        "rule-table","Choose a table")));break;
+      who.append(fromGroups());
+      where.append(choose("Table",tables,rule.table,v=>commit("table",v),
+        "rule-table","Choose a table"));break;
     case "priority_mark": {
       const grades=state.rules.filter(r=>r.mechanism==="priority_mark")
         .map(r=>r.grade || 1);
       const highest=Math.max(1,...grades,rule.grade || 1);
       const choices=Array.from({length:highest+1},(_,i)=>[i+1,"Grade "+(i+1)]);
-      region.append(line(pick("Selector",[["direct","One family"],["criterion","Matching families"]],
+      who.append(pick("Selector",[["direct","One family"],["criterion","Matching families"]],
         rule.selector,value=>{
           rule.selector=value;
           if(value==="criterion"&&!rule.criterion)rule.criterion=makeFamilyCriterion();
           changed();
-        }),pick("Grade",choices,
-        rule.grade||1,value=>commit("grade",Number(value)))));
-      region.append(rule.selector==="criterion"?criterion({familyOnly:true}):fromGroups());
-      region.append(node("p","muted rule-unit","Unmarked families are placed first, then grade 1, grade 2, and so on. Only you can decide who is not seated."));
+        }));
+      strength.append(pick("Grade",choices,rule.grade||1,value=>commit("grade",Number(value))));
+      who.append(rule.selector==="criterion"?criterion({familyOnly:true}):fromGroups());
+      strength.append(node("p","muted rule-unit","Unmarked families are placed first, then grade 1, grade 2, and so on. Only you can decide who is not seated."));
       break;
     }
     case "companionship":
-      region.append(multi("Exempt families",namedParties,rule.exclusions,
+      who.append(multi("Exempt families",namedParties,rule.exclusions,
         value=>commit("exclusions",value)));break;
     case "table_pattern":
-      region.append(node("p","muted rule-composition-hint","All conditions below must match the same table. Each matching table counts once."));
+      where.append(node("p","muted rule-composition-hint","All conditions below must match the same table. Each matching table counts once."));
       (rule.conditions||[]).forEach((condition,index)=>{
         const available=[["groups_at_table","Groups at table"],["occupied_seats","Occupied chairs"],
           ["empty_seats","Empty chairs"],["count","Count matching guests"]];
@@ -751,25 +917,193 @@ function mechanismFields(rule,state,changed) {
           if(rule.conditions.length>1){rule.conditions.splice(index,1);changed();}
         }));
         fields.classList.add("pattern-condition-row");
-        if(index) region.append(node("span","condition-join","AND"));
-        region.append(fields);
-        if(condition.fact==="count")region.append(criterionEditor(condition.criterion || makeCriterion(),
+        if(index) where.append(node("span","condition-join","AND"));
+        where.append(fields);
+        if(condition.fact==="count")where.append(criterionEditor(condition.criterion || makeCriterion(),
           state,value=>{condition.criterion=value;changed();},{guestOnly:true,idSuffix:index?"-condition-"+index:""}));
       });
-      region.append(button("＋ Add condition","Add table condition",()=>{
+      where.append(button("＋ Add condition","Add table condition",()=>{
         rule.conditions.push({fact:"occupied_seats",op:">=",value:1});changed();
       },"secondary small"));break;
     default:break;
   }
-  return region;
+  return {who,where,strength};
+}
+// Editor disclosure and viewport state is ephemeral; this never enters
+// the session, a rule instance or a solve request.
+const RULE_VIEWS = new WeakMap();
+function firstChunk(rule) {
+  if(rule.mechanism==="table_pattern")return "where";
+  return ["split_quality","split_term","split_mixing_term","holes_term"].includes(rule.mechanism)?"strength":"who";
+}
+function ruleView(state) {
+  let view=RULE_VIEWS.get(state);
+  if(!view){view={newRule:null,keepInFilter:null,edit:null,stopListening:null,pointer:null};RULE_VIEWS.set(state,view);}
+  if(view.newRule&&!state.rules.includes(view.newRule))view.newRule=null;
+  if(view.keepInFilter&&!state.rules.includes(view.keepInFilter))view.keepInFilter=null;
+  const open=state.rules.find(rule=>rule.id===state.expandedRuleId);
+  if(view.edit?.rule!==open)
+    view.edit=open?{rule:open,chunk:firstChunk(open),origin:null,details:new Set()}:null;
+  return view;
+}
+function makeEdit(view,rule,origin=null) {
+  view.edit={rule,chunk:firstChunk(rule),origin,details:new Set()};
+}
+function controlIdentity(control) {
+  return [
+    control.closest(".rule-chunk-panel")?.dataset.rulePanel || "",
+    control.tagName,
+    control.getAttribute("aria-label") || control.title || control.textContent.trim().slice(0,100),
+    control.type==="checkbox"?control.value:"",
+    control.closest("fieldset")?.querySelector("legend")?.textContent || ""
+  ].join("|");
+}
+function markRuleControls(item) {
+  const repeats=new Map();
+  for(const control of item.querySelectorAll("button,input,select,summary")){
+    if(control.id)continue;
+    const key=controlIdentity(control);
+    const count=repeats.get(key)||0;repeats.set(key,count+1);
+    control.dataset.ruleFocus=key+"|"+count;
+  }
+  for(const detail of item.querySelectorAll("details")){
+    const header=detail.querySelector("summary");
+    if(header)detail.dataset.ruleDetail=header.dataset.ruleFocus || header.id;
+  }
+}
+function nodeReference(element) {
+  if(!element)return null;
+  const card=element.closest(".rule-accordion");
+  if(element===card)return {ruleId:card.dataset.ruleId};
+  if(element.id)return {id:element.id,ruleId:card?.dataset.ruleId};
+  if(element.dataset.ruleFocus)return {control:element.dataset.ruleFocus,ruleId:card?.dataset.ruleId};
+  return card?{ruleId:card.dataset.ruleId}:null;
+}
+function referencedNode(outer,ref) {
+  if(!ref)return null;
+  const scope=ref.ruleId?[...outer.querySelectorAll(".rule-accordion")].find(card=>card.dataset.ruleId===ref.ruleId):
+    outer;
+  if(!scope)return null;
+  if(ref.id)return [...scope.querySelectorAll("[id]")].find(el=>el.id===ref.id)||null;
+  if(ref.control)return [...scope.querySelectorAll("[data-rule-focus]")].find(el=>el.dataset.ruleFocus===ref.control)||null;
+  return ref.ruleId?scope:null;
+}
+function cardOffset(card) {
+  return {top:card.getBoundingClientRect().top,x:window.scrollX,y:window.scrollY};
+}
+function rememberRuleView(outer,{focus,anchor,origin,ensureVisible=false}={}) {
+  const host=outer.closest(".shell")?.parentElement||outer.parentElement;
+  const active=host?.contains(document.activeElement)?document.activeElement:null;
+  const target=focus===undefined?active:focus;
+  const reference=target?.nodeType?nodeReference(target):target;
+  const anchorTarget=anchor || active;
+  const anchorReference=nodeReference(anchorTarget);
+  return {
+    host,
+    focus:reference,anchor:anchorReference,
+    top:origin?.top ?? anchorTarget?.getBoundingClientRect().top,
+    x:origin?.x ?? window.scrollX,y:origin?.y ?? window.scrollY,
+    caret:target===active&&typeof active?.selectionStart==="number"?
+      [active.selectionStart,active.selectionEnd,active.selectionDirection]:null,
+    ensureVisible
+  };
+}
+function restoreRuleView(snapshot,view) {
+  const outer=snapshot.host?.querySelector(".rules-v2");
+  if(!outer)return;
+  const anchor=referencedNode(snapshot.host,snapshot.anchor);
+  const target=referencedNode(snapshot.host,snapshot.focus);
+  const next=target?.matches("button,input,select,summary")&&!target.closest("[hidden]")&&!target.disabled?target:
+    target?.closest(".rule-accordion")?.querySelector(".expand-rule");
+  const x=snapshot.x;
+  let y=anchor&&Number.isFinite(snapshot.top)?window.scrollY+anchor.getBoundingClientRect().top-snapshot.top:snapshot.y;
+  if(snapshot.ensureVisible&&next){
+    const bounds=next.getBoundingClientRect();
+    const relativeBottom=bounds.bottom+window.scrollY-y;
+    if(relativeBottom>window.innerHeight-8)y+=relativeBottom-window.innerHeight+8;
+  }
+  next?.focus({preventScroll:true});
+  if(snapshot.caret&&typeof next?.setSelectionRange==="function"&&typeof next.selectionStart==="number")
+    next.setSelectionRange(...snapshot.caret);
+  if(Math.abs(window.scrollY-y)>0.5||Math.abs(window.scrollX-x)>0.5)
+    window.scrollTo({left:x,top:Math.max(0,y),behavior:"instant"});
+  if(view.edit&&!view.edit.origin){
+    const card=referencedNode(outer,{ruleId:view.edit.rule.id});
+    if(card)view.edit.origin=cardOffset(card);
+  }
+}
+function watchEditGestures(outer,view,redraw) {
+  // A text field's change fires during a pointer-induced blur, before the
+  // intended click. Persist the edit now, but don't replace the button the
+  // pointer is still on. The click (or pointer cancellation) triggers a
+  // single redraw, so using Done or another chunk never takes two taps.
+  view.stopListening?.();
+  let pointer=null;
+  const flushAfterGesture=(cycle,followFocus=false)=>window.setTimeout(()=>{
+    if(pointer!==cycle)return;
+    pointer=null;view.pointer=null;
+    if(cycle.snapshot&&outer.isConnected){
+      const active=document.activeElement;
+      const snapshot=followFocus&&active?.matches("button,input,select,summary")?
+        rememberRuleView(outer,{focus:active,anchor:active}):cycle.snapshot;
+      redraw();restoreRuleView(snapshot,view);
+    }
+  },0);
+  const finish=event=>{
+    if(pointer&&event.pointerId===pointer.id)flushAfterGesture(pointer);
+  };
+  const editable=active=>outer.isConnected&&active?.matches('input:not([type="checkbox"]):not([type="search"]),textarea')&&
+    active.closest(".rule-accordion")&&outer.contains(active);
+  const begin=event=>{
+    const active=document.activeElement;
+    if(pointer||event.button!==0||!editable(active)||event.target===active)return;
+    pointer={id:event.pointerId,snapshot:null};
+    view.pointer=pointer;
+  };
+  const tab=event=>{
+    if(pointer||event.key!=="Tab"||!editable(document.activeElement))return;
+    view.pointer=pointer={snapshot:null};
+    flushAfterGesture(pointer,true);
+  };
+  window.addEventListener("pointerdown",begin,true);
+  window.addEventListener("pointerup",finish,true);
+  window.addEventListener("pointercancel",finish,true);
+  window.addEventListener("keydown",tab,true);
+  view.stopListening=()=>{
+    window.removeEventListener("pointerdown",begin,true);
+    window.removeEventListener("pointerup",finish,true);
+    window.removeEventListener("pointercancel",finish,true);
+    window.removeEventListener("keydown",tab,true);
+    pointer=null;view.pointer=null;
+  };
 }
 export function ruleCounts(rules) {
   const active = rules.filter(rule => rule.enabled !== false).length;
   return active + " active · " + (rules.length - active) + " inactive";
 }
 export function renderGenericRules(state, actions) {
-  const {changed,announce,optimize,viewPlan,hasCurrentScore=false}=actions;
+  const {changed,announce,redraw,optimize,viewPlan,hasCurrentScore=false}=actions;
   const outer=node("div","rules-v2");
+  const view=ruleView(state);
+  const refresh=(invalidate=true,options={})=>{
+    const snapshot=rememberRuleView(outer,options);
+    const open=outer.querySelector(".rule-accordion.is-editing");
+    if(view.edit&&open?.dataset.ruleId===view.edit.rule.id){
+      view.edit.details=new Set([...open.querySelectorAll("details[open]")].map(detail=>detail.dataset.ruleDetail));
+      if(!ruleMatches(view.edit.rule,state))view.keepInFilter=view.edit.rule;
+    }
+    if(redraw){
+      changed(invalidate,false);
+      if(options.notice)announce(options.notice,Boolean(options.error),false);
+      if(view.pointer){view.pointer.snapshot=snapshot;return;}
+      redraw();
+    }else{
+      changed(invalidate);
+      if(options.notice)announce(options.notice,Boolean(options.error));
+    }
+    restoreRuleView(snapshot,view);
+  };
+  if(redraw)watchEditGestures(outer,view,redraw);
   const catalog=Array.isArray(state.catalog)?state.catalog:[];
   if(!catalog.length) return node("p","problem","The v2 rule catalog is unavailable. Retry loading.");
   const builder=node("section","card rule-creation");
@@ -794,21 +1128,26 @@ export function renderGenericRules(state, actions) {
   if(!presets.some(preset=>preset.id===state.rulePresetId))state.rulePresetId="";
   const selectedPreset=presets.find(preset=>preset.id===state.rulePresetId);
   const controls=line(pick("Applies to",categories,
-    state.ruleEngine,value=>{state.ruleEngine=value;state.ruleMechanism="";state.rulePresetId="";changed(false);},
+    state.ruleEngine,value=>{state.ruleEngine=value;state.ruleMechanism="";state.rulePresetId="";refresh(false);},
     "new-rule-engine"),pick("Rule type",mechanisms.map(m=>[m.mechanism,LABELS[m.mechanism]||m.mechanism]),
-    state.ruleMechanism,value=>{state.ruleMechanism=value;state.rulePresetId="";changed(false);},"new-rule-mechanism"));
+    state.ruleMechanism,value=>{state.ruleMechanism=value;state.rulePresetId="";refresh(false);},"new-rule-mechanism"));
   if(presets.length)controls.append(choose("Start from example",presets.map(preset=>[preset.id,preset.label]),state.rulePresetId,
-    value=>{state.rulePresetId=value;changed(false);},"new-rule-preset","Custom rule (no example)"));
-  controls.append(button("＋ Add rule","Add this rule as an inactive draft",()=>{
+    value=>{state.rulePresetId=value;refresh(false);},"new-rule-preset","Custom rule (no example)"));
+  const add=button("＋ Add rule","Add this rule as an inactive draft",()=>{
     const spec=catalog.find(m=>ruleCategory(m)===state.ruleEngine && m.mechanism===state.ruleMechanism);
     if(!spec)return;
     const newRule=createGenericRule(spec,state,selectedPreset);
     state.rules.push(newRule);state.expandedRuleId=newRule.id;state.ruleQuery="";state.rulePresetId="";
-    changed(false);announce("Added inactive draft: "+newRule.name+". Configure the rule, then enable it.");
-  },"primary small","add-rule"));
+    state.pendingRuleDeleteId=null;
+    view.newRule=newRule;makeEdit(view,newRule);
+    refresh(false,{anchor:add,focus:{id:"edit-rule-"+(state.rules.length-1),ruleId:newRule.id},ensureVisible:true,
+      notice:"Added inactive draft: "+newRule.name+". Configure the rule, then enable it."});
+  },"primary small","add-rule");
+  controls.append(add);
   frame.append(controls);
   if(selectedPreset?.description)frame.append(node("p","muted",selectedPreset.description));
-  builder.append(frame);outer.append(builder);
+  const draftSlot=node("div","rule-new-draft-slot");
+  builder.append(frame,draftSlot);outer.append(builder);
   if(optimize) {
     const current=hasCurrentScore && state.plan;
     const stale=state.planStale || state.restoredAfterFailure;
@@ -840,59 +1179,83 @@ export function renderGenericRules(state, actions) {
     search.placeholder="Find a rule";search.setAttribute("aria-label","Filter rules");
     search.value=state.ruleQuery || "";
     search.addEventListener("input",()=>{
-      const caret=search.selectionStart;
-      state.ruleQuery=search.value;changed(false);
-      const next=document.getElementById("rule-search");
-      next?.focus();if(next && caret!==null)next.setSelectionRange(caret,caret);
+      state.ruleQuery=search.value;view.keepInFilter=null;
+      if(view.edit&&!ruleMatches(view.edit.rule,state)){
+        state.expandedRuleId=null;view.edit=null;state.pendingRuleDeleteId=null;
+      }
+      refresh(false,{focus:search,anchor:search});
     });
     list.append(search);
   }
   if(!state.rules.length)list.append(node("p","empty","No rules yet. Add one above, or optimize without preferences. Capacity is always enforced."));
-  const filter=(state.ruleQuery || "").trim().toLocaleLowerCase();
   let visibleCount=0;
   state.rules.forEach((rule,index)=>{
-    if(filter && ![rule.name,rule.description,rule.mechanism,summary(rule,state)]
-      .some(value=>String(value||"").toLocaleLowerCase().includes(filter))) return;
+    const name=displayRuleName(rule), preview=summary(rule,state);
+    const matches=ruleMatches(rule,state,preview);
+    if(!matches&&view.keepInFilter!==rule)return;
     visibleCount++;
-    // Existing v2 sessions may already contain migrated instances with empty names.
-    if (!rule.name?.trim()) rule.name = displayRuleName(rule);
     const spec=catalog.find(c=>c.engine===rule.engine&&c.mechanism===rule.mechanism);
     const open=state.expandedRuleId===rule.id;
-    const item=node("article","rule-accordion"+(rule.enabled===false?" muted-rule":""));
+    const customName=typeof rule.name==="string"&&rule.name.trim()&&rule.name.trim()!==LABELS[rule.mechanism];
+    const item=node("article","rule-accordion"+(open?" is-editing":"")+
+      (rule.enabled===false?" muted-rule":"")+(customName?" has-custom-name":"")+
+      (view.newRule===rule?" is-new-draft":""));
     const appearance=rulePresentation(rule);
     item.dataset.ruleId=rule.id;
     item.dataset.ruleColor=appearance.color;
     item.dataset.ruleIcon=appearance.icon;
     const head=node("div","rule-accordion-head");
-    const expander=button(open?"⌄":"›",open?"Close rule editor":"Edit "+rule.name,()=>{
-      state.expandedRuleId=open?null:rule.id;changed(false);
-    },"icon-button expand-rule");
+    const toggle=()=>{
+      state.pendingRuleDeleteId=null;
+      if(open){
+        const origin=view.edit?.origin;
+        state.expandedRuleId=null;view.edit=null;
+        refresh(false,{anchor:item,focus:expander,origin});
+      }else{
+        state.expandedRuleId=rule.id;
+        makeEdit(view,rule,cardOffset(item));
+        refresh(false,{anchor:item,focus:expander});
+      }
+    };
+    const expander=button(open?"Done":"Edit",open?"Close rule editor":"Edit "+name,toggle,
+      "expand-rule "+(open?"primary":"secondary"),"edit-rule-"+index);
     expander.setAttribute("aria-expanded",String(open));
+    if(open){
+      expander.setAttribute("aria-controls","rule-editor-"+index);
+      expander.title="Done editing (changes save locally)";
+    }
     expander.addEventListener("keydown",event=>{
       if(event.key==="ArrowDown" || event.key==="ArrowUp"){
         event.preventDefault();
-        const expanders=[...document.querySelectorAll(".expand-rule")];
+        const expanders=[...outer.querySelectorAll(".expand-rule")];
         const index=expanders.indexOf(expander);
         expanders[index+(event.key==="ArrowDown"?1:-1)]?.focus();
-      }else if(event.key==="Escape" && open){
+      }
+    });
+    item.addEventListener("keydown",event=>{
+      if(event.key==="Escape"&&open&&state.pendingRuleDeleteId!==rule.id&&!event.defaultPrevented){
         event.preventDefault();
-        state.expandedRuleId=null;
-        changed(false);
-        const restored=[...document.querySelectorAll(".rule-accordion")].find(
-          node=>node.dataset.ruleId===rule.id);
-        restored?.querySelector(".expand-rule")?.focus();
+        const active=document.activeElement;
+        if(redraw&&!view.pointer&&item.contains(active)&&active.matches('input:not([type="checkbox"]),textarea')){
+          // Commit a dirty text field on keyboard Close just as a pointer
+          // click does, without replacing the editor before focus is restored.
+          view.pointer={snapshot:null};
+          try{active.blur();}finally{view.pointer=null;}
+        }
+        toggle();
       }
     });
     const headline=node("div","rule-headline");
     const titleLine=node("div","rule-title-line");
     const cardIcon=node("span","rule-card-icon");
     cardIcon.append(renderRuleIcon(appearance.icon,{label:appearance.scopeLabel+" · "+appearance.iconLabel}));
-    titleLine.append(cardIcon,node("strong","",rule.name || "Unnamed consideration"));
-    headline.append(titleLine,node("span","rule-summary",summary(rule,state)));
-    if(typeof rule.description==="string"&&rule.description.trim()) {
-      const description=node("span","rule-description-summary",rule.description.trim());
-      description.title=rule.description.trim();headline.append(description);
-    }
+    titleLine.append(cardIcon,node("strong","",name));
+    const sentenceNode=node("span","rule-summary",preview);
+    if(open)sentenceNode.setAttribute("aria-live","polite");
+    headline.append(titleLine,sentenceNode);
+    const counts=open?matchCounts(rule,state):"";
+    if(counts)headline.append(node("span","rule-match-count",counts));
+    if(!matches)headline.append(node("span","rule-row-state","Kept in view"));
     const category=ruleCategory(rule);
     const badge=node("span","badge",CATEGORY_NAMES[category]||category);
     // Scope remains text-accessible even when the owner selects a custom
@@ -928,54 +1291,29 @@ export function renderGenericRules(state, actions) {
     }
     const switchLabel=node("label","rule-switch");
     const checkbox=node("input");checkbox.type="checkbox";checkbox.checked=rule.enabled!==false;
-    checkbox.setAttribute("aria-label","Enable "+rule.name);checkbox.id="rule-enabled-"+index;
-    checkbox.title="Include "+rule.name+" in optimization";
+    checkbox.setAttribute("aria-label","Enable "+name);checkbox.id="rule-enabled-"+index;
+    checkbox.title="Include "+name+" in optimization";
     checkbox.disabled=rule.enabled===false && Boolean(issue);
     checkbox.addEventListener("change",()=>{
-      if(checkbox.checked && issue) {checkbox.checked=false;announce(issue,true);return;}
-      rule.enabled=checkbox.checked;changed();
-      announce((rule.enabled?"Enabled ":"Disabled ")+rule.name+".");
+      // A pending text blur may have changed the rule before the click we
+      // deliberately kept attached. Recheck current data, not the old DOM.
+      const currentIssue=checkbox.checked?incompleteRule(rule,state,spec):"";
+      if(currentIssue) {checkbox.checked=false;refresh(false,{notice:currentIssue,error:true});return;}
+      rule.enabled=checkbox.checked;
+      refresh(true,{anchor:item,focus:checkbox,notice:(rule.enabled?"Enabled ":"Disabled ")+name+"."});
     });
     switchLabel.append(checkbox);
-    const remove=button("🗑","Remove "+rule.name,()=>{
-      if(state.pendingRuleDeleteId!==rule.id){
-        state.pendingRuleDeleteId=rule.id;changed(false);return;
-      }
-      state.rules.splice(index,1);state.pendingRuleDeleteId=null;
-      if(open)state.expandedRuleId=null;changed(rule.enabled!==false);
-    },"icon-button danger-icon","delete-rule-"+index);
-    remove.addEventListener("keydown",event=>{
-      if(event.key==="Escape" && state.pendingRuleDeleteId===rule.id){
-        event.preventDefault();state.pendingRuleDeleteId=null;changed(false);
-      }
-    });
-    head.append(expander,headline,badge,weight,switchLabel,remove);
+    head.append(expander,headline,badge,weight,switchLabel);
     item.append(head);
-    if(state.pendingRuleDeleteId===rule.id){
-      const confirm=line(
-        node("span","problem","Remove "+rule.name+"? This cannot be undone."),
-        button("✓","Confirm removal",()=>{
-          state.rules.splice(index,1);
-          state.pendingRuleDeleteId=null;
-          if(open)state.expandedRuleId=null;
-          changed(rule.enabled!==false);
-          announce("Removed "+rule.name+". "+ruleCounts(state.rules)+".");
-        },"danger small icon-button","confirm-rule-delete-"+index),
-        button("×","Cancel removal",()=>{
-          state.pendingRuleDeleteId=null;changed(false);
-        },"quiet small icon-button","cancel-rule-delete-"+index)
-      );
-      item.append(confirm);
-    }
     if(open){
       const body=node("div","rule-accordion-body");
+      body.id="rule-editor-"+index;
       const changedRule=()=>{
         // Never silently remove an existing requirement. Only the operator's
         // Enable switch changes activation; the API still validates active rules.
         const active=rule.enabled!==false;
         const missing=active?incompleteRule(rule,state,spec):"";
-        changed(active);
-        if (missing) announce("Fix this active rule before optimizing. "+missing,true);
+        refresh(active,missing?{notice:"Fix this active rule before optimizing. "+missing,error:true}:{});
       };
       if (issue) body.append(node("p","problem rule-input-hint",issue));
       if(hasCurrentScore && rule.enabled!==false) {
@@ -984,12 +1322,16 @@ export function renderGenericRules(state, actions) {
             body.append(node("p","problem rule-input-hint",field.message));
         }
       }
-      else if(rule.enabled===false) body.append(node("span","draft-status","Inactive draft. Enable when ready to apply."));
-      const description=edit("Description",rule.description || "",value=>{rule.description=value;changed(false);});
+      else if(rule.enabled===false) body.append(node("span","draft-status","Inactive draft. Edits save locally. Enable when ready to apply."));
+      const description=edit("Description",rule.description || "",value=>{rule.description=value;refresh(false);});
       description.querySelector("input").id="rule-description-"+index;
       description.querySelector("input").placeholder="Explain why this condition is useful";
-      const settings=line(edit("Name",rule.name,value=>commitName(value)),description);
-      function commitName(value){rule.name=value.trim()||LABELS[rule.mechanism];changed(false);}
+      const title=edit("Name",rule.name || name,value=>{
+        rule.name=value.trim()||LABELS[rule.mechanism]||name;refresh(false);
+      });
+      title.querySelector("input").id="rule-name-"+index;
+      const fields=mechanismFields(rule,state,changedRule);
+      const settings=line();
       if (!compound) settings.append(pick("Mode",(spec?.modes || [rule.mode]).map(m=>[m,MODE_LABELS[m]||m]),
         rule.mode,value=>{
           rule.mode=value;
@@ -1008,18 +1350,20 @@ export function renderGenericRules(state, actions) {
               ...( [1,5,25].includes(rule.weight)?[]:[[rule.weight,"Custom · "+rule.weight]])],
             rule.weight,value=>{rule.weight=Number(value);changedRule();},"rule-weight-"+index)
         ]:[]));
-      body.append(settings);
-      const metadata=node("section","rule-metadata");
-      metadata.append(node("p","muted rule-appearance-preview","Appearance · "+appearance.scopeLabel+" · "+appearance.colorLabel+" · "+appearance.iconLabel));
+      if(settings.childElementCount)fields.strength.prepend(settings);
+      const metadata=node("details","rule-metadata rule-appearance");
+      metadata.append(node("summary","","Appearance and notes"),
+        node("p","muted rule-appearance-preview",appearance.scopeLabel+" · "+appearance.colorLabel+" · "+appearance.iconLabel),
+        line(title,description));
       const colors=ruleColorOptions(),icons=ruleIconOptions();
       metadata.append(line(pick("Card color / background",colors.map(option=>[option.value,option.label]),
         colors.some(option=>option.value===rule.color)?rule.color:"auto",value=>{
-          if(colors.some(option=>option.value===value)){rule.color=value;changed(false);}
+          if(colors.some(option=>option.value===value)){rule.color=value;refresh(false);}
         },"rule-color-"+index),pick("Rule icon",icons.map(option=>[option.value,option.label]),
         icons.some(option=>option.value===rule.icon)?rule.icon:"auto",value=>{
-          if(icons.some(option=>option.value===value)){rule.icon=value;changed(false);}
+          if(icons.some(option=>option.value===value)){rule.icon=value;refresh(false);}
         },"rule-icon-"+index)),node("p","muted","Appearance and description are labels only. They do not affect scoring or change whether a rule is active."));
-      body.append(metadata);
+
       if(rule.mode==="soft" && !compound){
         const advanced=node("details","advanced-value");
         const pointsField=edit("Points",rule.weight,value=>{
@@ -1028,7 +1372,7 @@ export function renderGenericRules(state, actions) {
           }
         },"number");pointsField.querySelector("input").id="rule-custom-points-"+index;
         advanced.append(node("summary","","Advanced weight"),pointsField);
-        body.append(advanced);
+        fields.strength.append(advanced);
         const unit=rule.mechanism==="pair_relation"?
           (rule.polarity==="penalty"?"for an unmet relationship":"for a fulfilled relationship"):
           HARD_PAIR_POLARITY.has(rule.mechanism)?
@@ -1039,23 +1383,90 @@ export function renderGenericRules(state, actions) {
           " Split-count minimization is attempted before ordinary preferences.":
           rule.mechanism==="holes_term"?" Empty chairs are a fill-efficiency preference.":
           "";
-        body.append(node("p","muted rule-unit",hasEffect&&hasWeight?
+        fields.strength.append(node("p","muted rule-unit",hasEffect&&hasWeight?
           (rule.polarity==="penalty"?"Subtract":"Add")+" "+rule.weight+
           (rule.weight===1?" point ":" points ")+unit+"."+priority+" "+POINTS_TRADEOFF:
           "Choose the scoring effect and positive weight. "+POINTS_TRADEOFF));
       }
-      body.append(mechanismFields(rule,state,changedRule));
-      const tools=line(button("⧉ Duplicate","Duplicate "+rule.name+" as an inactive draft",()=>{
+      fields.strength.append(metadata);
+      const duplicate=button("Duplicate","Duplicate "+name+" as an inactive draft",()=>{
         const copy=JSON.parse(JSON.stringify(rule));
-        copy.id=newRuleId(state);copy.name=rule.name+" (copy)";copy.enabled=false;
+        copy.id=newRuleId(state);copy.name=name+" (copy)";copy.enabled=false;
         delete copy.legacy_source;
         state.rules.splice(index+1,0,copy);state.expandedRuleId=copy.id;state.ruleQuery="";
-        changed(false);announce("Duplicated "+rule.name+" as an inactive draft.");
-      },"secondary small","duplicate-rule-"+index));
-      body.append(tools);
+        state.pendingRuleDeleteId=null;
+        makeEdit(view,copy);
+        refresh(false,{anchor:item,focus:{id:"edit-rule-"+(index+1),ruleId:copy.id},ensureVisible:true,
+          notice:"Duplicated "+name+" as an inactive draft."});
+      },"secondary small","duplicate-rule-"+index);
+      const remove=button("Remove","Remove "+name,()=>{
+        state.pendingRuleDeleteId=rule.id;
+        refresh(false,{focus:{id:"cancel-rule-delete-"+index,ruleId:rule.id},anchor:remove});
+      },"quiet small danger-icon","delete-rule-"+index);
+      const tools=line(duplicate,remove);
+      tools.classList.add("rule-edit-tools");
+      fields.strength.append(tools);
+      if(state.pendingRuleDeleteId===rule.id){
+        const cancelRemoval=()=>{
+          state.pendingRuleDeleteId=null;refresh(false,{focus:remove,anchor:remove});
+        };
+        const confirm=line(
+          node("span","problem","Remove "+name+"? This cannot be undone."),
+          button("Remove rule","Confirm removal",()=>{
+            const nextRule=state.rules[index+1]||state.rules[index-1];
+            const nextIndex=state.rules[index+1]?index:index-1;
+            state.rules.splice(index,1);state.pendingRuleDeleteId=null;
+            state.expandedRuleId=null;view.edit=null;
+            if(view.newRule===rule)view.newRule=null;
+            refresh(rule.enabled!==false,{anchor:item,
+              focus:nextRule?{id:"edit-rule-"+nextIndex,ruleId:nextRule.id}:{id:"add-rule"},
+              notice:"Removed "+name+". "+ruleCounts(state.rules)+"."});
+          },"danger small","confirm-rule-delete-"+index),
+          button("Cancel","Cancel removal",cancelRemoval,"quiet small","cancel-rule-delete-"+index)
+        );
+        confirm.addEventListener("keydown",event=>{
+          if(event.key==="Escape"){event.preventDefault();cancelRemoval();}
+        });
+        fields.strength.append(confirm);
+      }
+      const chunkText=chunkSummaries(rule,state,spec);
+      const chunks=node("div","rule-chunks");
+      for(const [key,label] of RULE_CHUNKS){
+        const isOpen=view.edit?.chunk===key;
+        const chunk=node("section","rule-chunk");
+        const heading=node("h3","rule-chunk-heading");
+        const chooseChunk=button("",label,()=>{
+          view.edit.chunk=isOpen?null:key;
+          refresh(false,{focus:chooseChunk,anchor:chooseChunk});
+        },"rule-chunk-toggle","rule-chunk-"+index+"-"+key);
+        chooseChunk.removeAttribute("aria-label");chooseChunk.removeAttribute("title");
+        chooseChunk.dataset.ruleChunk=key;
+        chooseChunk.setAttribute("aria-expanded",String(isOpen));
+        chooseChunk.setAttribute("aria-controls","rule-chunk-panel-"+index+"-"+key);
+        const now=node("span","rule-chunk-summary",chunkText[key]);
+        now.title=chunkText[key];
+        chooseChunk.append(node("span","rule-chunk-title",label),now);
+        heading.append(chooseChunk);
+        const panel=node("div","rule-chunk-panel");
+        panel.id="rule-chunk-panel-"+index+"-"+key;panel.dataset.rulePanel=key;
+        panel.hidden=!isOpen;panel.setAttribute("role","region");
+        panel.setAttribute("aria-labelledby",chooseChunk.id);
+        const controls=fields[key];
+        if(!controls.childElementCount)
+          controls.append(node("p","muted",key==="who"?"This rule doesn’t select individual families.":
+            "This rule doesn’t select a particular floor, table, or second family."));
+        panel.append(controls);chunk.append(heading,panel);chunks.append(chunk);
+      }
+      body.append(chunks);
       item.append(body);
     }
-    list.append(item);
+    markRuleControls(item);
+    if(open&&view.edit)
+      for(const detail of item.querySelectorAll("details"))
+        detail.open=view.edit.details.has(detail.dataset.ruleDetail);
+    // Keep creation and the newest draft in one visible place. This slot
+    // is only presentation state; solver order, rule IDs and indexes never move.
+    (view.newRule===rule?draftSlot:list).append(item);
   });
   if (state.rules.length && !visibleCount) list.append(node("p","empty","No matching rules."));
   outer.append(list);return outer;

@@ -1,4 +1,5 @@
 import {test, expect} from "@playwright/test";
+import { openChunk, ruleCard } from "./rule-editor-helpers.mjs";
 
 test.use({viewport:{width:1600,height:1000},deviceScaleFactor:2});
 const shot = (page,info,label) => page.screenshot({path:info.outputPath(label+".png"),fullPage:true});
@@ -91,25 +92,31 @@ test("golden 120 guest registrations: v2 criteria, API solve, selection, print a
 
   await choose(page,"venue","placement_by_criterion");
   await expect(page.locator("#new-rule-shape")).toHaveCount(0);
+  await openChunk(page,0,"who");
   await page.locator("#criterion-field").selectOption("mobility");
   await page.locator("#criterion-value").selectOption(JSON.stringify("wheelchair"));
+  await openChunk(page,0,"strength");
   await page.locator("#rule-mode-0").selectOption("hard");
+  await openChunk(page,0,"where");
   await page.getByRole("group",{name:"Allowed floors"}).locator('input[value="ground"]').check();
   await page.locator("#rule-enabled-0").check();
   await expect(page.locator(".rule-accordion")).toHaveCount(1);
+  await openChunk(page,0,"who");
   const criterionControls=await Promise.all(["#criterion-field","#criterion-op","#criterion-value"]
     .map(async selector=>page.locator(selector).boundingBox()));
   const bottoms=criterionControls.map(box=>box.y+box.height);
   expect(Math.max(...bottoms)-Math.min(...bottoms),
     "Criterion field, operator and value must share one baseline").toBeLessThanOrEqual(4);
-  const ruleHead=page.locator(".rule-accordion-head").first();
-  const aligned=await Promise.all([".rule-headline",".badge",".rule-weight-label",
-    ".rule-switch input",".danger-icon"].map(async selector=>ruleHead.locator(selector).boundingBox()));
+  const ruleHead=ruleCard(page,0).locator(".rule-accordion-head");
+  const aligned=await Promise.all([".rule-headline",".rule-weight-label",
+    ".rule-switch input",".expand-rule"].map(async selector=>ruleHead.locator(selector).boundingBox()));
   const centers=aligned.map(box=>box.y+box.height/2);
   expect(Math.max(...centers)-Math.min(...centers),
-    "Rule title, engine, weight, toggle and delete must align").toBeLessThanOrEqual(12);
+    "Rule sentence, strength, toggle and edit must align").toBeLessThanOrEqual(12);
+  await expect(ruleHead.locator(".danger-icon")).toHaveCount(0);
   await shot(page,info,"05-rules-hard-expanded");
   await choose(page,"intra","own_attribute_grouping");
+  await openChunk(page,1,"who");
   await page.locator("#criterion-field").selectOption("language");
   await page.locator("#rule-enabled-1").check();
   await choose(page,"venue","holes_term");
@@ -299,10 +306,13 @@ test("rule property preferences share venue vocabulary and solve through v2 only
   await floor(page,"B",2,"quiet");
   await upload(page,"needs.csv","Guest Name,Party Size,Mobility\nFamily,2,wheelchair\nVisitors,2,mobile\n");
   await choose(page,"venue","property_need");
+  await openChunk(page,0,"who");
   await page.locator("#criterion-field").selectOption("mobility");
   await page.locator("#criterion-value").selectOption(JSON.stringify("wheelchair"));
+  await openChunk(page,0,"where");
   await expect(page.locator("#rule-property")).toHaveValue("");
   await page.locator("#rule-property").selectOption("accessible");
+  await openChunk(page,0,"strength");
   await page.locator("#rule-weight-0").selectOption("25");
   await page.locator("#rule-enabled-0").check();
   await page.locator("#nav-plan").click();

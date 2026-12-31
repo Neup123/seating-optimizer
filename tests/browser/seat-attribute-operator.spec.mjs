@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { openAppearance, openChunk, ruleCard } from "./rule-editor-helpers.mjs";
 import { readFile } from "node:fs/promises";
 
 // Same uncropped human-review standard as #140: 1600 CSS px, DSF=2.
@@ -80,8 +81,8 @@ function assertVenue(zones, tables, layout) {
   expect(layout.floors.find(f => f.zone_id === garden.id).tables.find(t => t.table_id === "T1").properties).toEqual(table.properties);
 }
 
-async function nameRule(page, name) {
-  const input = page.locator(".rule-accordion-body").getByLabel("Name", { exact: true });
+async function nameRule(page, index, name) {
+  const input = (await openAppearance(page,index)).locator(".rule-accordion-body").getByLabel("Name", { exact: true });
   await input.fill(name);
   await input.blur();
 }
@@ -99,10 +100,13 @@ async function propertyRule(page, index, {
   }
   await id(page, "add-rule").click();
   await expect(id(page, "rule-enabled-" + index)).not.toBeChecked();
+  await openChunk(page,index,"who");
   await id(page, "criterion-field").selectOption("any_tag(" + NEEDS + ")");
   await id(page, "criterion-value").selectOption(JSON.stringify(fieldValue));
+  await openChunk(page,index,"strength");
   await id(page, "rule-mode-" + index).selectOption(mode);
   if (mode === "soft") await id(page, "rule-weight-" + index).selectOption(String(weight));
+  await openChunk(page,index,"where");
   await id(page, "rule-property-scope").selectOption(scope);
   await id(page, "rule-property-match").selectOption(match);
 
@@ -122,7 +126,7 @@ async function propertyRule(page, index, {
   await expect(id(page, "rule-property-match").locator("option:checked")).toHaveText(
     match === "present" ? /match|present|has|require/i : /conflict|absent|avoid|must not|not have/i,
   );
-  await nameRule(page, name);
+  await nameRule(page,index,name);
   await id(page, "rule-enabled-" + index).check();
   await expect(id(page, "rule-enabled-" + index)).toBeChecked();
   const card = page.locator(".rule-accordion").filter({hasText:name});
@@ -230,9 +234,12 @@ test("operator review: reusable floor/table and family comma attributes through 
     name: "Reward quiet-family comfort", mechanism: "property_fit", mode: "soft", weight: 25,
   });
   const description = "Give this family a strong quiet-floor preference.";
+  await openAppearance(page,4);
   await id(page, "rule-description-4").fill(description);
   await id(page, "rule-description-4").blur();
+  await openAppearance(page,4);
   await id(page, "rule-color-4").selectOption("purple");
+  await openAppearance(page,4);
   await id(page, "rule-icon-4").selectOption("star");
   await propertyRule(page, 5, {
     fieldValue: "Active", scope: "floor", match: "present", property: QUIET,
@@ -318,9 +325,8 @@ test("operator review: reusable floor/table and family comma attributes through 
   // Reopen the already-solved rule after reload and both config round trips:
   // display-only customization survived, and actual score is still current.
   await id(page, "nav-rules").click();
-  const styledRule = page.locator(".rule-accordion").filter({hasText:"Reward quiet-family comfort"});
-  const expand = styledRule.locator(".expand-rule");
-  if (await expand.getAttribute("aria-expanded") !== "true") await expand.click();
+  const styledRule = ruleCard(page,4);
+  await openAppearance(page,4);
   await expect(id(page, "rule-description-4")).toHaveValue(description);
   await expect(id(page, "rule-color-4")).toHaveValue("purple");
   await expect(id(page, "rule-icon-4")).toHaveValue("star");

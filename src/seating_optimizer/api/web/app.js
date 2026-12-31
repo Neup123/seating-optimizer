@@ -19,7 +19,7 @@ const TEMPLATES_KEY = "seating-optimizer:templates:v2";
 const LEGACY_TEMPLATES_KEY = "seating-optimizer:templates:v1";
 const SESSION_RETENTION_MS = 7 * 24 * 60 * 60 * 1000; // Seven days since last saved change.
 const SESSION_FIELDS = ["screen", "view", "importFile", "preview", "mapping", "importResult",
-  "guests", "nextManualGuestId", "guestEditorScope", "guestEditorTarget", "guestEditorField", "ruleEngine", "ruleMechanism", "rulePresetId", "ruleQuery", "expandedRuleId", "rules", "nextRule", "zones", "tables", "layout",
+  "guests", "nextManualGuestId", "guestEditorScope", "guestEditorTarget", "guestEditorField", "ruleEngine", "ruleMechanism", "rulePresetId", "ruleQuery", "rules", "nextRule", "zones", "tables", "layout",
   "focusedFloor", "sessionId", "seconds", "reviewListMode", "plan", "lastGoodPlan", "planStale", "cardsPerPage", "includeReasons", "listFields", "notice", "error", "templateName", "templateSelected", "templateDrawerOpen", "selectedPlanItem", "expandedPartyKey", "workspaceQuery", "workspaceFloor", "workspaceSort", "focusedTableId", "printFormat", "manualInstructions", "nextManualId", "advancedSolver"];
 
 function storedJSON(key, fallback) {
@@ -656,11 +656,11 @@ export function createApp(root, api = createGateway()) {
   root.addEventListener("change", saveSession);
 
 
-  function announce(message, error = false) {
+  function announce(message, error = false, draw = true) {
     noticesIssued += 1;
     state.notice = message;
     state.error = error;
-    render();
+    if (draw) render();
   }
   async function attempt(task) {
     if (working) return;
@@ -1349,7 +1349,12 @@ export function createApp(root, api = createGateway()) {
 
   function renderRules() {
     return renderGenericRules(state, {
-      changed: (invalidatePlan = true) => { if (invalidatePlan) invalidate(); saveSession(); render(); },
+      changed: (invalidatePlan = true, draw = true) => {
+        if (invalidatePlan) invalidate();
+        saveSession();
+        if (draw) render();
+      },
+      redraw: render,
       announce,
       optimize: () => { state.screen = "plan"; render(); return attempt(solveSeating); },
       viewPlan: () => { state.screen = "plan"; render(); },

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
+import { openChunk, openAppearance } from "./rule-editor-helpers.mjs";
 import { createApp, createGateway, friendlyApiError } from "../../src/seating_optimizer/api/web/app.js";
 
 const catalog = [
@@ -229,14 +230,15 @@ test("all thirteen generic mechanisms are instances rather than retired closed s
   assert.equal(generated.size,catalog.length);
 });
 test("soft weights use the 1/5/25 ladder and advanced authored number; no weight on hard rules",async()=>{
-  const {app,dom,$}=await setup();seed(app);
+  const {app,dom,$,root}=await setup();seed(app);
   chooseMechanism(app,$,dom,"inter","criterion_pairs");
+  openChunk(root,0,"strength");
   const weight=$("#rule-weight-0");
   assert.deepEqual([...weight.options].slice(0,3).map(o=>o.value),["1","5","25"]);
   setValue(weight,"25",dom.window);
   assert.equal(app.state.rules[0].weight,25);
-  const advanced=$(".advanced-value");advanced.open=true;
-  const points=advanced.querySelector('input[type="number"]');
+  const points=$("#rule-custom-points-0");
+  const advanced=points.closest("details");advanced.open=true;
   setValue(points,"42",dom.window);
   assert.equal(app.state.rules[0].weight,42);
   setValue($("#rule-mode-0"),"hard",dom.window);
@@ -258,13 +260,15 @@ test("criterion field and value controls come from imported guest attributes and
   assert.equal(app.state.rules[0].criterion.subject,"family");
   assert.equal(app.state.rules[0].criterion.op,"<");
 });
-test("rule card name is the only label; delete and toggles are compact icon actions",async()=>{
+test("rule card shows its name; delete lives in the editor and requires confirmation",async()=>{
   const {app,dom,$,root}=await setup();seed(app);
   chooseMechanism(app,$,dom,"venue","holes_term");
-  const name=$(".rule-accordion-body input[type='text']");
+  openAppearance(root,0);
+  const name=$(".rule-appearance input[aria-label='Name']");
   setValue(name,"Avoid gaps",dom.window);
   assert.match(root.textContent,/Avoid gaps/);
   assert.equal($(".rule-accordion-head").textContent.includes("rule-1"),false);
+  assert.equal($(".rule-accordion-head #delete-rule-0"),null);
   assert.equal($("#delete-rule-0").getAttribute("aria-label"),"Remove Avoid gaps");
   const checkbox=$("#rule-enabled-0");
   checkbox.checked=false;checkbox.dispatchEvent(new dom.window.Event("change",{bubbles:true}));
@@ -276,7 +280,7 @@ test("rule card name is the only label; delete and toggles are compact icon acti
   assert.equal(app.state.rules.length,0);
 });
 test("priority mark is mode mark and tiered preferences use same accordion workflow",async()=>{
-  const {app,dom,$,$$}=await setup();seed(app);
+  const {app,dom,$,$$,root}=await setup();seed(app);
   chooseMechanism(app,$,dom,"stage","priority_mark");
   assert.equal(app.state.rules[0].mode,"mark");
   assert.equal(app.state.rules[0].weight,null);
@@ -285,6 +289,7 @@ test("priority mark is mode mark and tiered preferences use same accordion workf
   setValue($("#new-rule-mechanism"),"tiered_placement",dom.window);
   click($("#add-rule"));
   assert.equal(app.state.rules[1].mode,"staged");
+  openChunk(root,1,"where");
   assert.equal($$(".tier-row").length,1);
   click($('[aria-label="Add placement tier"]'));
   assert.equal(app.state.rules[1].tiers.length,2);
@@ -333,8 +338,9 @@ test("old table-pattern builder selection is restored as table composition and t
   assert.ok(![...$("#new-rule-mechanism").options].some(o=>o.value==="table_pattern"));
 });
 test("table property vocabulary is shared between rules and the venue editor",async()=>{
-  const {app,dom,$}=await setup();seed(app);
+  const {app,dom,$,root}=await setup();seed(app);
   chooseMechanism(app,$,dom,"venue","property_need");
+  openChunk(root,0,"where");
   const properties=[...$("#rule-property").options].map(o=>o.value);
   assert.deepEqual(properties,["","accessible","near_window","quiet_corner"]);
   setValue($("#rule-property"),"quiet_corner",dom.window);
@@ -872,12 +878,14 @@ test("dashed room markings use validated floor data and can be individually remo
 });
 
 test("authored rules are explicit drafts; duplication preserves criteria but never activates them",async()=>{
-  const {app,dom,$}=await setup();seed(app);
+  const {app,dom,$,root}=await setup();seed(app);
   chooseMechanism(app,$,dom,"inter","criterion_pairs");
   assert.equal(app.state.rules[0].enabled,false);
   setValue($("#criterion-field"),"language",dom.window);
   setValue($("#criterion-value"),"null",dom.window);
+  openChunk(root,0,"where");
   setValue($("#criterion-scope"),"all",dom.window);
+  openChunk(root,0,"strength");
   setValue($("#rule-polarity-0"),"penalty",dom.window);
   setValue($("#rule-weight-0"),"25",dom.window);
   assert.equal(app.state.rules[0].criterion.value,null);
@@ -892,18 +900,20 @@ test("authored rules are explicit drafts; duplication preserves criteria but nev
   assert.deepEqual(app.state.rules[1].criterion,app.state.rules[0].criterion);
   assert.equal(app.state.rules[1].enabled,false);
   assert.equal(app.state.rules[1].weight,25);
+  openChunk(root,1,"strength");
   setValue($("#rule-weight-1"),"1",dom.window);
   assert.equal(app.state.rules[0].weight,25);
   assert.equal(app.state.rules[1].weight,1);
 });
 
 test("incomplete rules cannot be enabled; catalog restricts structural polarity",async()=>{
-  const {app,dom,$}=await setup();seed(app);
+  const {app,dom,$,root}=await setup();seed(app);
   chooseMechanism(app,$,dom,"intra","split_term");
   assert.deepEqual([...$("#rule-polarity-0").options].map(o=>o.value),["penalty"]);
   chooseMechanism(app,$,dom,"inter","pair_relation");
   let first=$('select[aria-label="First family"]');
   setValue(first,first.options[1].value,dom.window);
+  openChunk(root,1,"where");
   const second=$('select[aria-label="Second family"]');
   setValue(second,app.state.rules[1].targets[0],dom.window);
   assert.equal($("#rule-enabled-1").disabled,true);
@@ -914,7 +924,7 @@ test("incomplete rules cannot be enabled; catalog restricts structural polarity"
 });
 
 test("Rules can solve via one shared v2 path and show exact current points, never stale points",async()=>{
-  const {app,dom,$,calls}=await setup(async path=>{
+  const {app,dom,$,calls,root}=await setup(async path=>{
     if(path==="/v2/solve") return {...plan,score_breakdown:[{rule_id:"rule-1",points:-5}],total_score:-5};
     return {};
   });seed(app);chooseMechanism(app,$,dom,"venue","holes_term");
@@ -926,14 +936,16 @@ test("Rules can solve via one shared v2 path and show exact current points, neve
   assert.equal(calls.filter(([path])=>path==="/v2/solve").length,1);
   click($("#nav-rules"));
   assert.equal($(".rule-result-points").textContent,"Result: -5 pts");
+  openChunk(root,0,"strength");
   setValue($("#rule-weight-0"),"25",dom.window);
   assert.equal($(".rule-result-points"),null);
   assert.match($(".rule-plan-status").textContent,/needs recalculation/);
 });
 
 test("hard pair grouping has explicit polarity but no scoring weight; criterion priority marks use family fields",async()=>{
-  const {app,dom,$}=await setup();seed(app);
+  const {app,dom,$,root}=await setup();seed(app);
   chooseMechanism(app,$,dom,"inter","criterion_pairs");
+  openChunk(root,0,"strength");
   setValue($("#rule-polarity-0"),"penalty",dom.window);
   setValue($("#rule-mode-0"),"hard",dom.window);
   assert.equal(app.state.rules[0].polarity,"penalty");
@@ -950,9 +962,10 @@ test("hard pair grouping has explicit polarity but no scoring weight; criterion 
 });
 
 test("marked small-party table can be used by a manually authored family-property preference",async()=>{
-  const {app,dom,$}=await setup();seed(app);
+  const {app,dom,$,root}=await setup();seed(app);
   app.state.tables[0].small_group_priority=true;
   chooseMechanism(app,$,dom,"venue","property_fit");
+  openChunk(root,0,"where");
   const marker=[...$("#rule-property").options].find(o=>o.value==="small_group_priority");
   assert.ok(marker);
   assert.equal(marker.textContent,"Small-party priority");
@@ -964,7 +977,7 @@ test("marked small-party table can be used by a manually authored family-propert
 });
 
 test("pair selection controls have stable accessible labels independent of selected options",async()=>{
-  const {app,dom,$}=await setup();seed(app);
+  const {app,dom,$,root}=await setup();seed(app);
   chooseMechanism(app,$,dom,"inter","pair_relation");
   const first=$('select[aria-label="First family"]');
   const second=$('select[aria-label="Second family"]');
@@ -972,11 +985,12 @@ test("pair selection controls have stable accessible labels independent of selec
   assert.equal(first.value,"");
   assert.equal(second.value,"");
   setValue(first,first.options[1].value,dom.window);
+  openChunk(root,0,"where");
   assert.equal($('select[aria-label="Second family"]').value,"");
 });
 
 test("new rule selectors are unset and incomplete edits do not silently disable an active rule",async()=>{
-  const {app,dom,$}=await setup();seed(app);
+  const {app,dom,$,root}=await setup();seed(app);
   app.state.guests[0].attributes.clan="Brown";
   chooseMechanism(app,$,dom,"inter","criterion_pairs");
   assert.equal($("#criterion-field").selectedOptions[0].textContent,"Choose a field");
@@ -984,7 +998,9 @@ test("new rule selectors are unset and incomplete edits do not silently disable 
   assert.equal($("#criterion-value").value,"null");
   assert.equal($("#rule-enabled-0").checked,false);
   assert.equal($("#rule-enabled-0").disabled,true);
-  assert.match($(".rule-unit").textContent,/More points make this preference count more/);
+  openChunk(root,0,"strength");
+  assert.match($(".rule-chunk-panel:not([hidden]) .rule-unit").textContent,/More points make this preference count more/);
+  openChunk(root,0,"who");
   setValue($("#criterion-field"),"clan",dom.window);
   assert.equal($("#criterion-field").selectedOptions[0].textContent,"Clan");
   assert.equal(app.state.rules[0].criterion.value,null);
@@ -1006,6 +1022,7 @@ test("new rule selectors are unset and incomplete edits do not silently disable 
   assert.match($('[data-rule-id="rule-2"] .rule-summary').textContent,/Choose a family and table/);
   setValue($("#rule-target"),$("#rule-target").options[1].value,dom.window);
   assert.equal($("#rule-table").value,"");
+  openChunk(root,1,"where");
   setValue($("#rule-table"),"G1",dom.window);
   assert.equal($("#rule-enabled-1").disabled,false);
   assert.equal($("#rule-enabled-1").checked,false);
@@ -1016,6 +1033,7 @@ test("new rule selectors are unset and incomplete edits do not silently disable 
   assert.equal($("#criterion-field").selectedOptions[0].textContent,"Mobility needs");
   assert.equal($("#criterion-value").value,"null");
   assert.equal($("#rule-enabled-2").disabled,true);
+  openChunk(root,2,"where");
   setValue($("#rule-property"),"accessible",dom.window);
   assert.equal($("#rule-enabled-2").disabled,false);
   assert.equal($("#rule-enabled-2").checked,false);

@@ -66,6 +66,7 @@ jobs:
           review = set()
           seat_ux = set()
           seat_attrs = set()
+          seat_chunks = set()
           for image in sorted(root.rglob("*.png")):
               with image.open("rb") as stream:
                   header = stream.read(24)
@@ -83,6 +84,11 @@ jobs:
               if image.parent.name.startswith("seat-attribute-operator-"):
                   assert width == 3200 and height >= 2000, f"Expected uncropped 1600 CSS px DSF 2 attribute capture: {image}"
                   seat_attrs.add(image.name)
+                  print(rows[-1])
+              if image.parent.name.startswith("seat-rule-chunks-"):
+                  expected_width = 1600 if image.name == "05-mobile-edit.png" else 3200
+                  assert width == expected_width and height >= 2000, f"Expected uncropped DSF 2 rule editor capture: {image}"
+                  seat_chunks.add(image.name)
                   print(rows[-1])
           (root / "screenshot-inventory.tsv").write_text("\n".join(rows) + "\n")
           required = {f"{device}-{surface}.png"
@@ -103,7 +109,20 @@ jobs:
               "06-rule-style-customized.png", "07-score-plan-legend.png",
           }
           assert seat_attrs == seat_attr_required, f"Attribute capture mismatch: missing={seat_attr_required-seat_attrs}, unexpected={seat_attrs-seat_attr_required}"
+          seat_chunk_required = {
+              "01-collapsed-list.png", "02-edit-who.png", "03-edit-where.png",
+              "04-edit-strength.png", "05-mobile-edit.png", "06-create-inline.png",
+          }
+          assert seat_chunks == seat_chunk_required, f"Rule capture mismatch: missing={seat_chunk_required-seat_chunks}, unexpected={seat_chunks-seat_chunk_required}"
           PY
+      - name: Preserve inline rule editor screenshots for Motke
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: seating-rule-chunks-review-${{ github.run_id }}
+          path: test-results/seat-rule-chunks-*/*.png
+          if-no-files-found: warn
+          retention-days: 14
       - name: Preserve custom attribute review screenshots for Motke
         if: always()
         uses: actions/upload-artifact@v4

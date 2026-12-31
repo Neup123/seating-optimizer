@@ -1,5 +1,6 @@
 import {execFileSync} from "node:child_process";
 import {test, expect} from "@playwright/test";
+import { openAppearance, openChunk } from "./rule-editor-helpers.mjs";
 
 // Full Chromium supports the native PDF viewer; the default headless shell does not.
 test.use({channel:"chromium",viewport:{width:1600,height:1000},deviceScaleFactor:2});
@@ -80,10 +81,6 @@ async function addRule(page,engine,mechanism){
   await loc(page,"new-rule-mechanism").selectOption(mechanism);
   await loc(page,"add-rule").click();
 }
-async function expand(page,index){
-  const button=page.locator(".rule-accordion").nth(index).locator(".expand-rule");
-  if(await button.getAttribute("aria-expanded")!=="true")await button.click();
-}
 async function selectParty(page,name){
   await loc(page,"view-people").click();
   await loc(page,"plan-search").fill(name);
@@ -144,8 +141,10 @@ test("230 guests: operator venue, rules, solve, move, overflow, export and reloa
   await expect(page.locator(".room-marker")).toHaveCount(1);
   await loc(page,"nav-rules").click();
   await addRule(page,"inter","criterion_pairs");
+  await openChunk(page,0,"who");
   await loc(page,"criterion-field").selectOption("language");
   await loc(page,"criterion-value").selectOption("null");
+  await openChunk(page,0,"strength");
   await loc(page,"rule-polarity-0").selectOption("reward");
   await loc(page,"rule-weight-0").selectOption("5");
   await loc(page,"rule-enabled-0").check();
@@ -157,16 +156,19 @@ test("230 guests: operator venue, rules, solve, move, overflow, export and reloa
   await expect(page.locator(".stats .pill").nth(2)).toContainText(counts);
   await expect(page.locator(".rules-list .pill")).toHaveText(counts);
   await pairedShot(page,info,"03-duplicate-rule",{anchor:"notice"});
+  await openChunk(page,1,"strength");
   await expect(loc(page,"rule-polarity-1")).toHaveValue("reward");
   await loc(page,"delete-rule-1").click();await loc(page,"cancel-rule-delete-1").click();
   await expect(page.locator(".rule-accordion")).toHaveCount(2);
+  await openChunk(page,1,"strength");
   await loc(page,"delete-rule-1").click();await loc(page,"confirm-rule-delete-1").click();
   await expect(page.locator(".rule-accordion")).toHaveCount(1);
-  await expand(page,0);
+  await openAppearance(page,0);
   await page.locator(".rule-accordion-body").getByLabel("Name",{exact:true}).fill("Language preference");
   await page.locator(".rule-accordion-body").getByLabel("Name",{exact:true}).blur();
   await addRule(page,"intra","split_quality");
   await expect(loc(page,"rule-enabled-1")).not.toBeChecked();
+  await openChunk(page,1,"strength");
   const portions=page.getByLabel("Extra table portions effect",{exact:true});
   await expect(portions).toHaveValue("penalty");
   await portions.selectOption("reward");
@@ -186,7 +188,7 @@ test("230 guests: operator venue, rules, solve, move, overflow, export and reloa
   await expect(page.locator(".score-breakdown")).toContainText("Language preference");
   await expect(page.locator(".score-breakdown")).toContainText("Extra table portions");
   await pairedShot(page,info,"05-optimized-230",{anchor:"view-people"});
-  await loc(page,"nav-rules").click();await expand(page,0);
+  await loc(page,"nav-rules").click();await openChunk(page,0,"strength");
   await loc(page,"rule-enabled-0").uncheck();await loc(page,"rule-enabled-0").check();
   await loc(page,"rule-polarity-0").selectOption("penalty");
   await loc(page,"rule-weight-0").selectOption("25");
@@ -242,10 +244,10 @@ print(min(sizes))
   expect((await download).suggestedFilename()).toBe("seating-plan.json");
   await page.reload();
   await expect(page.locator(".pill").first()).toContainText("230 guests");
-  await loc(page,"nav-rules").click();await expand(page,0);
+  await loc(page,"nav-rules").click();await openChunk(page,0,"strength");
   await expect(loc(page,"rule-polarity-0")).toHaveValue("penalty");
   await expect(loc(page,"rule-weight-0")).toHaveValue("25");
-  await expand(page,1);
+  await openChunk(page,1,"strength");
   await expect(page.getByLabel("Extra table portions points",{exact:true})).toHaveValue("3");
   await loc(page,"rule-enabled-1").uncheck();
   await expect(loc(page,"rule-enabled-1")).not.toBeChecked();
